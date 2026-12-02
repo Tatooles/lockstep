@@ -132,8 +132,13 @@ pub struct Sys {
     pub wramcnt: u8,
     pub io9: [u8; 0x2000],
     pub io7: [u8; 0x1000],
+    /// The ROM, when it lives in our memory; null when the host serves reads
+    /// (`rom_page`).
     pub rom: *const u8,
     pub rom_len: u32,
+    /// A 4 KB window of the ROM, refilled from the host on demand.
+    pub rom_page: [u8; 0x1000],
+    pub rom_page_off: u32,
     pub cp15: Cp15,
 
     // ---- interrupts ----
@@ -209,6 +214,13 @@ fn wr32(m: &mut [u8], i: usize, v: u32) {
     m[i..i + 4].copy_from_slice(&v.to_le_bytes());
 }
 
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+extern "C" {
+    /// Host import: copy `len` bytes of the ROM at `off` to `dst`.
+    fn nds_rom_read(off: u32, dst: *mut u8, len: u32);
+}
+
 impl Sys {
     pub fn rom(&self) -> &'static [u8] {
         if self.rom.is_null() {
@@ -216,6 +228,47 @@ impl Sys {
         } else {
             unsafe { core::slice::from_raw_parts(self.rom, self.rom_len as usize) }
         }
+    }
+
+    /// Copy ROM bytes at `off` into `dst` (0xFF past the end).
+    pub fn rom_read(&mut self, off: u32, dst: &mut [u8]) {
+        let len = self.rom_len;
+        if !self.rom.is_null() {
+            let rom = self.rom();
+            for (i, b) in dst.iter_mut().enumerate() {
+                *b = rom.get(off as usize + i).copied().unwrap_or(0xFF);
+            }
+            return;
+        }
+        let avail = len.saturating_sub(off).min(dst.len() as u32) as usize;
+        dst[avail..].fill(0xFF);
+        #[cfg(target_arch = "wasm32")]
+        if avail > 0 {
+            unsafe { nds_rom_read(off, dst.as_mut_ptr(), avail as u32) }
+        }
+    }
+
+    /// One ROM word through the 4 KB page cache.
+    #[inline]
+    pub fn rom_word(&mut self, off: u32) -> u32 {
+        if !self.rom.is_null() {
+            let rom = self.rom();
+            let i = off as usize;
+            return if i + 4 <= rom.len() {
+                u32::from_le_bytes([rom[i], rom[i + 1], rom[i + 2], rom[i + 3]])
+            } else {
+                0xFFFF_FFFF
+            };
+        }
+        let page = off & !0xFFF;
+        if self.rom_page_off != page {
+            let mut buf = [0u8; 0x1000];
+            self.rom_read(page, &mut buf);
+            self.rom_page = buf;
+            self.rom_page_off = page;
+        }
+        let i = (off & 0xFFC) as usize;
+        u32::from_le_bytes([self.rom_page[i], self.rom_page[i + 1], self.rom_page[i + 2], self.rom_page[i + 3]])
     }
 
     // ---- scheduler ----
@@ -1288,7 +1341,8 @@ impl Sys {
             return;
         }
         let was_empty = self.fifo[cpu].len == 0;
-        if std::env::var_os("NDS_TRACE_IPC").is_some() && self.frames >= 1990 {
+        #[cfg(feature = "trace")]
+        if std::env::var_os("NDS_TRACE_IPC").is_some() {
             eprintln!("f{} ipc {} -> {:08X}", self.frames, if cpu == 0 { "arm9" } else { "arm7" }, v);
         }
         self.fifo[cpu].push(v);

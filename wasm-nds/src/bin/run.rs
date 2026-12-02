@@ -65,6 +65,17 @@ fn main() {
         }
     }
     let dt = t0.elapsed().as_secs_f64();
+    #[cfg(feature = "stats")]
+    {
+        let (i9, i7) = (nds.arm9.insns as f64, nds.arm7.insns as f64);
+        let emu_s = nds.sys.now as f64 / 67_027_964.0;
+        println!(
+            "instructions: arm9 {:.1}M/emulated s, arm7 {:.1}M/emulated s; host {:.0} MIPS total",
+            i9 / emu_s / 1e6,
+            i7 / emu_s / 1e6,
+            (i9 + i7) / dt / 1e6
+        );
+    }
     if let Some(p) = nds.prof.take() {
         let mut v: Vec<_> = p.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));

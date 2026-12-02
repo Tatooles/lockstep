@@ -22,21 +22,27 @@ fn rd32(b: &[u8], i: usize) -> u32 {
 
 impl Nds {
     pub fn new_boxed(rom: &'static [u8]) -> Box<Nds> {
-        // Nds is plain data and large; build it zeroed on the heap.
-        let mut n: Box<Nds> = unsafe { Box::<Nds>::new_zeroed().assume_init() };
-        n.power_on(rom);
+        let mut n = Self::new_empty();
+        n.power_on(rom.as_ptr(), rom.len() as u32);
         n
     }
 
-    pub fn power_on(&mut self, rom: &'static [u8]) {
+    /// Nds is plain data and large; build it zeroed on the heap.
+    pub fn new_empty() -> Box<Nds> {
+        unsafe { Box::<Nds>::new_zeroed().assume_init() }
+    }
+
+    /// Power on with a ROM in memory (`rom` non-null) or served by the host.
+    pub fn power_on(&mut self, rom: *const u8, rom_len: u32) {
         let save = self.sys.cart.save;
         let had_save = self.sys.rom_len != 0;
         unsafe {
             core::ptr::write_bytes(&mut self.sys as *mut Sys, 0, 1);
         }
         let s = &mut self.sys;
-        s.rom = rom.as_ptr();
-        s.rom_len = rom.len() as u32;
+        s.rom = rom;
+        s.rom_len = rom_len;
+        s.rom_page_off = u32::MAX;
         s.events = [NEVER; 11];
         s.next_event = NEVER;
         bios::build_bios9(&mut s.bios9);
@@ -58,11 +64,12 @@ impl Nds {
     }
 
     fn direct_boot(&mut self) {
-        let rom = self.sys.rom();
-        if rom.len() < 0x200 {
+        if self.sys.rom_len < 0x200 {
             return;
         }
-        let h = &rom[..0x200];
+        let mut hdr = [0u8; 0x200];
+        self.sys.rom_read(0, &mut hdr);
+        let h = &hdr[..];
         let (a9_off, a9_entry, a9_ram, a9_size) = (rd32(h, 0x20), rd32(h, 0x24), rd32(h, 0x28), rd32(h, 0x2C));
         let (a7_off, a7_entry, a7_ram, a7_size) = (rd32(h, 0x30), rd32(h, 0x34), rd32(h, 0x38), rd32(h, 0x3C));
 
@@ -80,18 +87,21 @@ impl Nds {
         s.exmemcnt = 0x6000;
         s.io7[0x504..0x506].copy_from_slice(&0x200u16.to_le_bytes()); // SOUNDBIAS
 
-        for i in 0..a9_size {
-            let b = rom.get((a9_off + i) as usize).copied().unwrap_or(0);
-            s.write9_8(a9_ram + i, b);
+        let mut buf = vec![0u8; a9_size.max(a7_size).min(0x40_0000) as usize];
+        let n9 = (a9_size as usize).min(buf.len());
+        s.rom_read(a9_off, &mut buf[..n9]);
+        for (i, &b) in buf[..n9].iter().enumerate() {
+            s.write9_8(a9_ram + i as u32, b);
         }
-        for i in 0..a7_size {
-            let b = rom.get((a7_off + i) as usize).copied().unwrap_or(0);
-            s.write7_8(a7_ram + i, b);
+        let n7 = (a7_size as usize).min(buf.len());
+        s.rom_read(a7_off, &mut buf[..n7]);
+        for (i, &b) in buf[..n7].iter().enumerate() {
+            s.write7_8(a7_ram + i as u32, b);
         }
 
         // What the BIOS and firmware leave in main RAM.
         let chip = s.cart.chip_id;
-        s.main[0x3F_FE00..0x3F_FE00 + 0x170].copy_from_slice(&rom[..0x170]);
+        s.main[0x3F_FE00..0x3F_FE00 + 0x170].copy_from_slice(&h[..0x170]);
         for a in [0x3F_F800usize, 0x3F_F804, 0x3F_FC00, 0x3F_FC04] {
             s.main[a..a + 4].copy_from_slice(&chip.to_le_bytes());
         }

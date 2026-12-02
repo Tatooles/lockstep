@@ -25,7 +25,6 @@ pub struct Engine {
     obj: [u16; W],
     obj_prio: [u8; W],
     obj_flags: [u8; W],
-    win: [u8; W],
     line: [u16; W],
 }
 

@@ -92,37 +92,23 @@ impl Sys {
     }
 
     pub fn cart_read_data(&mut self) -> u32 {
-        let rom = self.rom();
-        let c = &mut self.cart;
+        let c = &self.cart;
         if c.romctrl & 0x0080_0000 == 0 {
             return 0;
         }
-        let v = match c.kind {
+        let (kind, addr, pos, chip) = (c.kind, c.addr, c.pos, c.chip_id);
+        let v = match kind {
             K_READ => {
-                let mut addr = c.addr;
+                let mut addr = addr;
                 if addr < 0x8000 {
                     addr = 0x8000 + (addr & 0x1FF);
                 }
-                let a = (addr & !0xFFF) | (addr.wrapping_add(c.pos) & 0xFFF);
-                let mask = (rom.len() as u32).next_power_of_two() - 1;
-                let mut w = [0xFFu8; 4];
-                for (k, b) in w.iter_mut().enumerate() {
-                    let i = ((a + k as u32) & mask) as usize;
-                    if i < rom.len() {
-                        *b = rom[i];
-                    }
-                }
-                u32::from_le_bytes(w)
+                let mask = self.rom_len.next_power_of_two() - 1;
+                let a = ((addr & !0xFFF) | (addr.wrapping_add(pos) & 0xFFF)) & mask;
+                self.rom_word(a)
             }
-            K_HEADER => {
-                let i = (c.pos & 0xFFF) as usize;
-                if i + 4 <= rom.len() {
-                    u32::from_le_bytes([rom[i], rom[i + 1], rom[i + 2], rom[i + 3]])
-                } else {
-                    0xFFFF_FFFF
-                }
-            }
-            K_CHIPID => c.chip_id,
+            K_HEADER => self.rom_word(pos & 0xFFF),
+            K_CHIPID => chip,
             _ => 0xFFFF_FFFF,
         };
         let c = &mut self.cart;
@@ -154,6 +140,7 @@ impl Sys {
             return;
         }
         c.auxspi_data = c.flash_byte(v);
+        #[cfg(feature = "trace")]
         if std::env::var_os("NDS_TRACE_SPI").is_some() {
             eprintln!("auxspi cnt={:04X} out={:02X} in={:02X} owner={}", c.auxspicnt, v, c.auxspi_data, self.exmemcnt >> 11 & 1);
         }
