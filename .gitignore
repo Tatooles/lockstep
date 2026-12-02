@@ -14,4 +14,7 @@ tools/out
 test-results.json
 wasm-core/target
 wasm-gba/target
+wasm-nds/target
 *.gba
+
+*.nds
