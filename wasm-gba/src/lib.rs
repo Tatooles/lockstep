@@ -1,13 +1,15 @@
 // Lockstep's Game Boy Advance core, compiled to Wasm with a small C ABI
 // in the same style as wasm-core/. No BIOS image: SWIs are emulated in Rust.
 //
-// Memory is only allocated in `alloc` and `init`. After that nothing grows the
-// Wasm heap, so typed-array views the host takes over it stay valid.
+// Memory is allocated in `alloc` and `init`, and by the JIT as it compiles, so
+// the Wasm heap can grow at any frame: hosts must re-take typed-array views
+// over it when `memory.buffer` changes (src/gba/gba.ts does).
 
 pub mod apu;
 pub mod bios;
 pub mod cpu;
 pub mod gba;
+pub mod jit;
 pub mod ppu;
 pub mod rtc;
 pub mod save;
@@ -21,6 +23,122 @@ static mut STATE: *mut u8 = core::ptr::null_mut();
 #[inline(always)]
 fn gba() -> &'static mut Gba {
     unsafe { &mut *GBA }
+}
+
+pub(crate) fn gba_mut() -> &'static mut Gba {
+    gba()
+}
+
+/// Points the helpers' `gba_mut()` at `g` (always the same machine). Called
+/// right before compiled code runs, so the pointer the helpers use is derived
+/// from the caller's `&mut` and the compiler can't assume the call leaves
+/// the machine untouched.
+#[inline(always)]
+pub(crate) fn lend(g: &mut Gba) {
+    unsafe { GBA = g as *mut Gba };
+}
+
+/// Run hot code through the ARM-to-Wasm JIT (1) or only the interpreter (0).
+#[no_mangle]
+pub extern "C" fn set_jit(on: u32) {
+    gba().set_jit(on != 0);
+}
+
+/// JIT debugging (tools/jit-check.ts, tools/bench-gba.ts). `op`:
+/// - 0: compile at most `v` regions (bisecting a divergence); 1: the entry of
+///   the last region translated.
+/// - 2: check `v` calls per entry against the interpreter (see jit::verify);
+///   3 mismatches, 4 calls checked, 5 and 6 the first mismatching entry and
+///   block, 7 its buffers (v: 0 before, 1 compiled, 2 interpreted, 3 and 4
+///   the (pc, time) traces), 8 the buffers' size, 9 jit_offsets()[v],
+///   10 trace v's length, 11 a trace record's size.
+/// - 12: compile entries reached `v` times (1 = every entry, for tests).
+/// - 13: start the histogram; 14 its top 24 (pc, count) pairs (v: 0
+///   interpreted steps, 4 compiled calls, 2 compiled cycles).
+/// - 15: the v-th entry that didn't compile (bit 31: installing failed).
+/// - 16: name functions after their entry for profilers (v = 1).
+/// - 17: drop all code past v module bytes (arm_jit::MAX_LIVE_BYTES).
+#[no_mangle]
+pub extern "C" fn jit_debug(op: u32, v: u32) -> u32 {
+    let j = jit::jit();
+    match op {
+        0 => {
+            j.max_compiles = v;
+            0
+        }
+        1 => j.last_pc,
+        2 => {
+            jit::verify::set(v);
+            0
+        }
+        3 => jit::verify::v().mismatches,
+        4 => jit::verify::v().checked,
+        5 => jit::verify::v().key,
+        6 => jit::verify::v().block,
+        7 => jit::verify::ptr(v),
+        8 => core::mem::size_of::<gba::Gba>() as u32,
+        9 => cpu::jit_offsets()[v as usize] as u32,
+        10 => jit::verify::trace_len(v),
+        11 => core::mem::size_of::<(u32, u64)>() as u32,
+        12 => {
+            j.hot_threshold = v.clamp(1, 0xFFFF) as u16;
+            unsafe { jit::HEAT_ALL = v == 1 };
+            0
+        }
+        13 => {
+            unsafe { jit::verify::HISTO = Some(Default::default()) };
+            0
+        }
+        14 => {
+            static mut TOP: Vec<u32> = Vec::new();
+            #[allow(static_mut_refs)]
+            unsafe {
+                jit::verify::histo_top(&mut TOP, v);
+                TOP.as_ptr() as u32
+            }
+        }
+        15 => j.failed_pcs.get(v as usize).copied().unwrap_or(0),
+        16 => {
+            j.tr.names = v != 0;
+            0
+        }
+        17 => {
+            j.max_live_bytes = v as u64;
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// JIT counters for benchmarks: 0 compiled regions, 1 failed, 2 invalidated,
+/// 3 module bytes, 4 translated instructions, 5 calls into compiled code,
+/// 6 interpreter steps (of which 8 after compiled code asked for one, 9 at
+/// pcs with no entry, 10 at interpret-only entries, 11 where the prefetch
+/// didn't match), 7 translations dropped for a cost-accounting bug, 12 and 13
+/// cycles run compiled and interpreted, 14 cache entries evicted, 15 times
+/// all code was dropped for size (arm_jit::MAX_LIVE_BYTES).
+#[no_mangle]
+pub extern "C" fn jit_stat(i: u32) -> f64 {
+    let s = jit::jit().stats;
+    (match i {
+        0 => s.compiled as u64,
+        1 => s.failed as u64,
+        2 => s.invalidated as u64,
+        3 => s.bytes,
+        4 => s.insns,
+        5 => s.calls,
+        6 => s.interp_steps,
+        7 => jit::jit().tr.bad_flow as u64,
+        8 => s.after_interp,
+        9 => s.miss,
+        10 => s.negative,
+        11 => s.pipe_mismatch,
+        12 => s.cycles_jit,
+        13 => s.cycles_interp,
+        14 => s.evicted,
+        15 => s.flushes as u64,
+        _ => 0,
+    }) as f64
 }
 
 /// Reserve `len` bytes for the host to copy a ROM into.
@@ -272,6 +390,7 @@ pub extern "C" fn load_state() {
     let g = gba();
     g.sys.rom = rom;
     g.sys.rom_len = rom_len;
+    jit::retime(&g.sys);
 }
 
 /// Turn scanline rendering off to measure the CPU and system alone.
@@ -284,4 +403,60 @@ pub extern "C" fn set_render(enabled: u32) {
 #[no_mangle]
 pub extern "C" fn idle_cycles() -> f64 {
     gba().sys.idle_cycles as f64
+}
+
+/// Debugging (tools/jit-check.ts): field offsets and sizes in the machine
+/// state, to name the bytes where compiled code and the interpreter differ.
+#[no_mangle]
+pub extern "C" fn debug_offset(i: u32) -> u32 {
+    use core::mem::offset_of;
+    (match i {
+        0 => offset_of!(gba::Gba, cpu),
+        1 => offset_of!(gba::Gba, sys),
+        2 => offset_of!(gba::Gba, hooks),
+        3 => core::mem::size_of::<gba::Gba>(),
+        4 => core::mem::size_of::<sys::Sys>(),
+        5 => offset_of!(sys::Sys, ewram),
+        6 => offset_of!(sys::Sys, iwram),
+        7 => offset_of!(sys::Sys, vram),
+        8 => offset_of!(sys::Sys, io),
+        9 => offset_of!(sys::Sys, bios),
+        10 => offset_of!(sys::Sys, ppu),
+        11 => offset_of!(sys::Sys, apu),
+        12 => offset_of!(sys::Sys, save),
+        13 => offset_of!(sys::Sys, rtc),
+        14 => offset_of!(sys::Sys, timers),
+        15 => offset_of!(sys::Sys, dmas),
+        16 => offset_of!(sys::Sys, palette),
+        17 => offset_of!(sys::Sys, oam),
+        18 => core::mem::size_of::<ppu::Ppu>(),
+        19 => core::mem::size_of::<apu::Apu>(),
+        20 => core::mem::size_of::<save::Save>(),
+        21 => core::mem::size_of::<sys::Dma>(),
+        22 => offset_of!(sys::Dma, src),
+        23 => offset_of!(sys::Dma, dst),
+        24 => offset_of!(sys::Dma, count),
+        25 => offset_of!(sys::Dma, ctrl),
+        26 => offset_of!(sys::Dma, isrc),
+        27 => offset_of!(sys::Dma, idst),
+        28 => offset_of!(sys::Dma, icount),
+        29 => offset_of!(sys::Sys, dma_active),
+        30 => offset_of!(sys::Sys, frame_done),
+        31 => offset_of!(sys::Sys, ime),
+        32 => offset_of!(sys::Sys, halted),
+        33 => offset_of!(sys::Sys, irq_line),
+        34 => offset_of!(sys::Sys, intr_wait),
+        35 => offset_of!(sys::Sys, prefetch),
+        36 => offset_of!(sys::Sys, idle_skip),
+        37 => offset_of!(sys::Sys, render),
+        38 => offset_of!(sys::Sys, ie),
+        39 => offset_of!(sys::Sys, if_),
+        40 => offset_of!(sys::Sys, keys),
+        41 => offset_of!(sys::Sys, bios_latch),
+        42 => offset_of!(sys::Sys, frames),
+        43 => offset_of!(sys::Sys, idle_cycles),
+        44 => offset_of!(sys::Sys, wait16),
+        45 => offset_of!(sys::Sys, now),
+        _ => 0,
+    }) as u32
 }

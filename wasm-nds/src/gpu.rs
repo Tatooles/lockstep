@@ -136,6 +136,7 @@ impl Sys {
     }
 
     pub fn render_line(&mut self, y: u16) {
+        let _p = crate::prof::time(3);
         if !self.gpu.render {
             return;
         }

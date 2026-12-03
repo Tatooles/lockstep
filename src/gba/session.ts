@@ -117,7 +117,7 @@ export class GbaSession {
     const game = detectGen3(rom.data);
     this.data = game ? new Gen3Data(rom.data, game) : null;
     this.reader = this.data ? new Gen3Reader(this.data) : null;
-    this.mem = workRam(gba.ewram, gba.iwram);
+    this.mem = workRam(gba);
     // The game sets its battle flag after the intro transition, so starts need no long hold.
     // While the bot plays, the grind chip says what's going on; info notices would only pile up.
     this.tracker = new Tracker(this.data, rom.key, this.data?.readMilestones() ?? [], () => this.publish(), {

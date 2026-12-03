@@ -15,6 +15,7 @@ test-results.json
 wasm-core/target
 wasm-gba/target
 wasm-nds/target
+arm-jit/target
 *.gba
 
 *.nds

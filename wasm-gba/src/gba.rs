@@ -10,10 +10,10 @@ const MAX_HOOKS: usize = 64;
 pub struct Hooks {
     filter: [u64; 1024],
     addrs: [u32; MAX_HOOKS],
-    n: usize,
+    pub(crate) n: usize,
     /// The address `run_frame` stopped at (it resumes past it next call).
     pub hit: u32,
-    resume: bool,
+    pub(crate) resume: bool,
 }
 
 #[inline(always)]
@@ -28,18 +28,20 @@ impl Hooks {
         }
         self.addrs[self.n] = addr & !1;
         self.n += 1;
+        crate::jit::flush();
         let h = hook_hash(addr & !1);
         self.filter[h >> 6] |= 1 << (h & 63);
         true
     }
 
     pub fn clear(&mut self) {
+        crate::jit::flush();
         self.n = 0;
         self.filter.fill(0);
     }
 
     #[inline(always)]
-    fn test(&self, pc: u32) -> bool {
+    pub fn test(&self, pc: u32) -> bool {
         let h = hook_hash(pc);
         if self.filter[h >> 6] & (1 << (h & 63)) == 0 {
             return false;
@@ -83,6 +85,7 @@ impl Gba {
         self.cpu.skip_bios(0x0800_0000);
         self.cpu.reload(&mut self.sys);
         self.in_frame = false;
+        crate::jit::flush();
     }
 
     /// Run until the start of the next VBlank. Returns RUN_HOOK if a hook
@@ -98,6 +101,10 @@ impl Gba {
                 if self.sys.now < self.sys.next_event {
                     self.sys.idle_cycles += self.sys.next_event - self.sys.now;
                     self.sys.now = self.sys.next_event;
+                }
+            } else if crate::jit::enabled() {
+                if self.run_jit() {
+                    return RUN_HOOK;
                 }
             } else if self.hooks.n == 0 {
                 let cpu = &mut self.cpu;

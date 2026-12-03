@@ -18,12 +18,19 @@ function wasmModule(): Promise<WebAssembly.Module> {
   return compiled;
 }
 
+/** The JIT is on unless the page was opened with ?jit=0. */
+export function jitWanted(): boolean {
+  return new URLSearchParams(location.search).get('jit') !== '0';
+}
+
 export async function createGba(rom: Uint8Array): Promise<Gba> {
   if (typeof WebAssembly !== 'object') {
     throw new Error("This browser can't run WebAssembly, which the emulator needs. On iPhone, Lockdown Mode can turn it off.");
   }
   try {
-    return await Gba.create(await wasmModule(), rom);
+    const gba = await Gba.create(await wasmModule(), rom);
+    gba.jitEnabled = jitWanted();
+    return gba;
   } catch (err) {
     compiled = null; // let the next attempt refetch
     throw new Error(`The emulator failed to load: ${err instanceof Error ? err.message : String(err)}`);

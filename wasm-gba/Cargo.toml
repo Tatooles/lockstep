@@ -16,3 +16,6 @@ strip = true
 
 [features]
 stats = []
+
+[dependencies]
+arm-jit = { path = "../arm-jit" }

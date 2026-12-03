@@ -3,6 +3,8 @@
 // readFileSync + new WebAssembly.Module; browser: src/gba/load.ts) and hands
 // it over.
 
+import { jitHost, type JitHost } from '../jit/install.ts';
+
 export const GBA_W = 240;
 export const GBA_H = 160;
 /** 16.78 MHz / 280896 cycles per frame. */
@@ -64,6 +66,10 @@ interface Exports {
   save_state(): void;
   load_state(): void;
   set_render(enabled: number): void;
+  set_jit(on: number): void;
+  jit_stat(i: number): number;
+  jit_debug(op: number, v: number): number;
+  debug_offset(i: number): number;
 }
 
 /** Floats in the core's audio ring: interleaved stereo at AUDIO_RATE. */
@@ -78,39 +84,75 @@ export const RUN_FRAME_DONE = 0;
 export const RUN_HOOK = 1;
 
 export class Gba {
+  // Views into the core's memory. The JIT allocates as it compiles, and when
+  // Wasm memory grows the old buffer is detached, so views are rebuilt then.
+  private buf: ArrayBuffer | null = null;
+  private v!: { frame: Uint8ClampedArray; ewram: Uint8Array; iwram: Uint8Array; save: Uint8Array; audio: Float32Array };
+
+  private views() {
+    const buf = this.x.memory.buffer;
+    if (buf !== this.buf) {
+      const x = this.x;
+      this.buf = buf;
+      this.v = {
+        frame: new Uint8ClampedArray(buf, x.frame_ptr(), GBA_W * GBA_H * 4),
+        ewram: new Uint8Array(buf, x.ewram_ptr(), 0x40000),
+        iwram: new Uint8Array(buf, x.iwram_ptr(), 0x8000),
+        save: new Uint8Array(buf, x.save_ptr(), x.save_len()),
+        audio: new Float32Array(buf, x.audio_ptr(), AUDIO_LEN),
+      };
+    }
+    return this.v;
+  }
+
   /** RGBA8888, 240×160. */
-  readonly frame: Uint8ClampedArray;
-  /** 256 KB on-board work RAM (0x02000000), writable in place. */
-  readonly ewram: Uint8Array;
-  /** 32 KB on-chip work RAM (0x03000000), writable in place. */
-  readonly iwram: Uint8Array;
+  get frame(): Uint8ClampedArray {
+    return this.views().frame;
+  }
+
+  /** 256 KB on-board work RAM (0x02000000). Read it here; write with write8/16/32, which drop compiled code. */
+  get ewram(): Uint8Array {
+    return this.views().ewram;
+  }
+
+  /** 32 KB on-chip work RAM (0x03000000). Read it here; write with write8/16/32, which drop compiled code. */
+  get iwram(): Uint8Array {
+    return this.views().iwram;
+  }
+
   /** Cartridge save (Flash or SRAM), writable in place. */
-  readonly save: Uint8Array;
+  get save(): Uint8Array {
+    return this.views().save;
+  }
+
   /** The core's audio ring (see AUDIO_LEN). */
-  readonly audioRing: Float32Array;
+  get audioRing(): Float32Array {
+    return this.views().audio;
+  }
   readonly x: Exports;
   private readonly romId: Uint8Array;
 
+  /** Compiles the JIT's code (see src/jit/install.ts). */
+  readonly jit: JitHost;
+
   static async create(module: WebAssembly.Module, rom: Uint8Array): Promise<Gba> {
-    return new Gba(await WebAssembly.instantiate(module, {}), rom);
+    const jit = jitHost();
+    return new Gba(await WebAssembly.instantiate(module, { env: { jit_install: jit.install } }), rom, jit);
   }
 
   static createSync(module: WebAssembly.Module, rom: Uint8Array): Gba {
-    return new Gba(new WebAssembly.Instance(module, {}), rom);
+    const jit = jitHost();
+    return new Gba(new WebAssembly.Instance(module, { env: { jit_install: jit.install } }), rom, jit);
   }
 
-  private constructor(inst: WebAssembly.Instance, rom: Uint8Array) {
+  private constructor(inst: WebAssembly.Instance, rom: Uint8Array, jit: JitHost) {
     const x = inst.exports as unknown as Exports;
     this.x = x;
+    this.jit = jit;
+    jit.attach(inst.exports);
     const p = x.alloc(rom.length);
     new Uint8Array(x.memory.buffer, p, rom.length).set(rom);
     x.init(p, rom.length);
-    const buf = x.memory.buffer;
-    this.frame = new Uint8ClampedArray(buf, x.frame_ptr(), GBA_W * GBA_H * 4);
-    this.ewram = new Uint8Array(buf, x.ewram_ptr(), 0x40000);
-    this.iwram = new Uint8Array(buf, x.iwram_ptr(), 0x8000);
-    this.save = new Uint8Array(buf, x.save_ptr(), x.save_len());
-    this.audioRing = new Float32Array(buf, x.audio_ptr(), AUDIO_LEN);
     // Game code, maker code, version and header checksum.
     this.romId = Uint8Array.of(...rom.subarray(0xac, 0xb2), rom[0xbc], rom[0xbd]);
     this.setTime(new Date());
@@ -182,6 +224,14 @@ export class Gba {
 
   set audio(on: boolean) {
     this.x.set_audio(on ? 1 : 0);
+  }
+
+  /**
+   * Run hot code compiled to WebAssembly (src/jit) instead of interpreting
+   * it. Games behave identically either way; only speed differs.
+   */
+  set jitEnabled(on: boolean) {
+    this.x.set_jit(on ? 1 : 0);
   }
 
   /** Wall-clock time for the cartridge RTC (Ruby/Sapphire/Emerald). */

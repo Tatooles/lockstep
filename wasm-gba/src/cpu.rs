@@ -184,7 +184,7 @@ fn shift_reg(kind: u32, v: u32, amt: u32, c: &mut bool) -> u32 {
 // The ARM7TDMI's multiplier leaves a deterministic value in C. This follows the
 // carry-save Booth model published by zaydlang and calc84maniac (zlib license).
 
-fn mul_carry_lo(multiplicand: u32, multiplier: u32, accum: u32) -> bool {
+pub fn mul_carry_lo(multiplicand: u32, multiplier: u32, accum: u32) -> bool {
     let multiplicand = multiplicand | 1;
     let mut accum = accum;
     let mut booth = ((multiplier << 31) as i32 >> 31) as u32;
@@ -209,7 +209,7 @@ fn mul_carry_lo(multiplicand: u32, multiplier: u32, accum: u32) -> bool {
     carry >> 31 != 0
 }
 
-fn mul_carry_hi(multiplicand: u32, multiplier: u32, accum_hi: u32, signed: bool) -> bool {
+pub fn mul_carry_hi(multiplicand: u32, multiplier: u32, accum_hi: u32, signed: bool) -> bool {
     let (mut md, mr) = if signed {
         (((multiplicand as i32) >> 6) as u32, ((multiplier as i32) >> 26) as u32)
     } else {
@@ -440,6 +440,25 @@ impl Default for Cpu {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Byte offsets of the fields compiled code reads and writes, for the JIT:
+/// r, n, z, c, v, cpsr, seq, pipe, idle_pc, idle_pure, idle_seen.
+pub fn jit_offsets() -> [usize; 11] {
+    use core::mem::offset_of;
+    [
+        offset_of!(Cpu, r),
+        offset_of!(Cpu, n),
+        offset_of!(Cpu, z),
+        offset_of!(Cpu, c),
+        offset_of!(Cpu, v),
+        offset_of!(Cpu, cpsr),
+        offset_of!(Cpu, seq),
+        offset_of!(Cpu, pipe),
+        offset_of!(Cpu, idle_pc),
+        offset_of!(Cpu, idle_pure),
+        offset_of!(Cpu, idle_seen),
+    ]
 }
 
 impl Cpu {
@@ -804,6 +823,13 @@ impl Cpu {
     }
 
     fn arm_psr(&mut self, op: u32) {
+        self.psr_op(op);
+        self.seq = true;
+        self.r[15] = self.r[15].wrapping_add(4);
+    }
+
+    /// MRS / MSR's effect on registers and PSRs (the JIT's H_PSR helper).
+    pub fn psr_op(&mut self, op: u32) {
         let use_spsr = op & (1 << 22) != 0;
         if op & (1 << 21) != 0 {
             let mut mask = 0u32;
@@ -844,8 +870,6 @@ impl Cpu {
             let rd = ((op >> 12) & 0xF) as usize;
             self.r[rd] = if use_spsr { self.get_spsr() } else { self.get_cpsr() };
         }
-        self.seq = true;
-        self.r[15] = self.r[15].wrapping_add(4);
     }
 
     fn arm_bx<B: Bus>(&mut self, bus: &mut B, op: u32) {
@@ -1427,7 +1451,7 @@ impl Cpu {
     /// ahead to it.
     #[cold]
     #[inline(never)]
-    fn idle_check<B: Bus>(&mut self, bus: &mut B, branch: u32, target: u32) {
+    pub fn idle_check<B: Bus>(&mut self, bus: &mut B, branch: u32, target: u32) {
         if branch != self.idle_pc {
             self.idle_pc = branch;
             self.idle_pure = Self::loop_is_pure(bus, target, branch);
@@ -1447,7 +1471,7 @@ impl Cpu {
     }
 
     /// True if the Thumb code in [start, end) only loads, computes and branches.
-    fn loop_is_pure<B: Bus>(bus: &mut B, start: u32, end: u32) -> bool {
+    pub fn loop_is_pure<B: Bus>(bus: &mut B, start: u32, end: u32) -> bool {
         let mut a = start;
         while a < end {
             let op = bus.peek16(a);

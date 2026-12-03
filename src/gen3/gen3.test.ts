@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { lz77 } from './gfx.ts';
-import { Gen3Reader, monKey } from './reader.ts';
+import { Gen3Reader, monKey, workRam } from './reader.ts';
 import type { Gen3Data } from './rom.ts';
 import { RAM_SYMBOLS } from './symbols.ts';
 import { decodeText, prettyName } from './text.ts';
@@ -96,5 +96,19 @@ describe('gen 3 Pokémon decoding', () => {
     const b = partyMon({ pid: 7, otId: 9, species: 16, exp: 57, moves: [33], level: 3, hp: 15, maxHp: 15, nick: 'PIDGEY' });
     const m = decode(b.subarray(0, 80), false);
     expect(m && m !== 'bad' && [m.level, m.hp, m.stats]).toEqual([3, 0, null]);
+  });
+});
+
+describe('workRam', () => {
+  it('follows the core when its memory views are replaced', () => {
+    // Growing Wasm memory (the JIT allocates) detaches the old views; the
+    // Gba getters hand out new ones.
+    const core = { ewram: new Uint8Array(0x40000), iwram: new Uint8Array(0x8000) };
+    const mem = workRam(core);
+    core.ewram = new Uint8Array(0x40000);
+    core.ewram.set([0x78, 0x56, 0x34, 0x12], 0x100);
+    core.iwram = new Uint8Array(0x8000);
+    core.iwram[0x20] = 7;
+    expect([mem.u32(0x2000100).toString(16), mem.u8(0x3000020)]).toEqual(['12345678', 7]);
   });
 });

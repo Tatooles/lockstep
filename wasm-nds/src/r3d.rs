@@ -198,6 +198,7 @@ fn c5(c: u32, s: u32) -> u32 {
 
 impl Sys {
     pub fn render_3d(&mut self) {
+        let _p = crate::prof::time(4);
         self.gx.render_dirty = false;
         let disp = u16::from_le_bytes([self.io9[0x60], self.io9[0x61]]) as u32;
         let r16 = |io: &[u8], a: usize| u16::from_le_bytes([io[a], io[a + 1]]) as u32;

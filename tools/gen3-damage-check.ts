@@ -30,7 +30,7 @@ let totalBad = 0;
 for (let k = 0; k < Number(triesArg); k++) {
   const g = gba(rom);
   g.loadState(state);
-  const mem = workRam(g.ewram, g.iwram);
+  const mem = workRam(g);
   const reader = new Gen3Reader(data);
   const step = (n: number, keys = 0) => {
     for (let i = 0; i < n; i++) {

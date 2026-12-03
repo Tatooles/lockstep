@@ -47,6 +47,7 @@ fn main() {
     let shots: Vec<u64> = arg("--shots").map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
     let prefix = arg("--prefix").unwrap_or_else(|| "shot".into());
     let t0 = Instant::now();
+    let now0 = nds.sys.now;
     for f in 0..frames {
         let mut mask = 0;
         let mut touch = None;
@@ -139,13 +140,23 @@ fn main() {
     #[cfg(feature = "stats")]
     {
         let (i9, i7) = (nds.arm9.insns as f64, nds.arm7.insns as f64);
-        let emu_s = nds.sys.now as f64 / 67_027_964.0;
+        let emu_s = (nds.sys.now - now0) as f64 / 67_027_964.0;
         println!(
             "instructions: arm9 {:.1}M/emulated s, arm7 {:.1}M/emulated s; host {:.0} MIPS total",
             i9 / emu_s / 1e6,
             i7 / emu_s / 1e6,
             (i9 + i7) / dt / 1e6
         );
+    }
+    #[cfg(feature = "prof")]
+    {
+        let ns = unsafe { lockstep_nds::prof::NS };
+        let parts: Vec<String> = lockstep_nds::prof::NAMES
+            .iter()
+            .zip(ns.iter())
+            .map(|(n, &v)| format!("{n} {:.1}%", v as f64 / 1e9 / dt * 100.0))
+            .collect();
+        println!("time (inclusive, of {dt:.2}s): {}", parts.join(", "));
     }
     if let Some(p) = nds.prof.take() {
         let mut v: Vec<_> = p.into_iter().collect();
