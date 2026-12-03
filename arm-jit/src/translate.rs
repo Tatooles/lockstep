@@ -2035,8 +2035,11 @@ impl Translator {
         let mut ninsns = 0;
         for (bi, b) in self.blocks.iter().enumerate() {
             let op0 = self.insns[b.first].op;
-            let op1 = t.code(b.start.wrapping_add(isz), thumb).unwrap_or(0);
-            entries.push(EntryInfo { pc: b.start, block: bi as u32, op0, op1 });
+            // No entry where the next opcode isn't known: the dispatcher
+            // couldn't check the prefetch against it.
+            if let Some(op1) = t.code(b.start.wrapping_add(isz), thumb) {
+                entries.push(EntryInfo { pc: b.start, block: bi as u32, op0, op1 });
+            }
             for k in b.first..b.first + b.n {
                 ninsns += 1;
                 for d in [0, 2 * isz] {
@@ -2110,8 +2113,9 @@ impl Translator {
             if ok[i] {
                 let m = (i + 1..=n).find(|&m| ok[m]).unwrap();
                 let span: u32 = (i..m.saturating_sub(1)).map(|q| self.insns[first + q].fastc).sum();
-                let p1 = if k + 1 < first + n { self.insns[k + 1].op } else { t.code(ins.pc.wrapping_add(isz), self.thumb).unwrap_or(0) };
-                let pipe = Some((ins.op, p1));
+                let p1 = if k + 1 < first + n { Some(self.insns[k + 1].op) } else { t.code(ins.pc.wrapping_add(isz), self.thumb) };
+                // Unknown next opcode: the dispatcher refetches it.
+                let pipe = p1.map(|p1| (ins.op, p1));
                 let mid = k != first;
                 let s = self.seq;
                 self.flush();
@@ -2145,7 +2149,7 @@ impl Translator {
                 if !ok[i] {
                     self.f.bad = true;
                 }
-                let p1 = if k + 1 < first + n { self.insns[k + 1].op } else { t.code(ins.pc.wrapping_add(isz), self.thumb).unwrap_or(0) };
+                let p1 = if k + 1 < first + n { Some(self.insns[k + 1].op) } else { t.code(ins.pc.wrapping_add(isz), self.thumb) };
                 let s = self.seq;
                 self.flush();
                 self.reg(ins.op & 0xF, 0);
@@ -2155,7 +2159,7 @@ impl Translator {
                 self.f.i32_const(0x20);
                 self.f.i32_and();
                 self.f.if_();
-                self.exit_at(ins.pc, s, RET_INTERP, Some((ins.op, p1)), k != first);
+                self.exit_at(ins.pc, s, RET_INTERP, p1.map(|p1| (ins.op, p1)), k != first);
                 self.f.end();
             }
             if self.trace {

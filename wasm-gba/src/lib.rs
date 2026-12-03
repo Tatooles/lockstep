@@ -1,8 +1,9 @@
 // Lockstep's Game Boy Advance core, compiled to Wasm with a small C ABI
 // in the same style as wasm-core/. No BIOS image: SWIs are emulated in Rust.
 //
-// Memory is only allocated in `alloc` and `init`. After that nothing grows the
-// Wasm heap, so typed-array views the host takes over it stay valid.
+// Memory is allocated in `alloc` and `init`, and by the JIT as it compiles, so
+// the Wasm heap can grow at any frame: hosts must re-take typed-array views
+// over it when `memory.buffer` changes (src/gba/gba.ts does).
 
 pub mod apu;
 pub mod bios;

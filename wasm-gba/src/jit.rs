@@ -463,7 +463,9 @@ impl Gba {
                     return true;
                 }
             }
-            if !interp_next {
+            // A misaligned pc (an ARM-state jump to an odd address) is the
+            // interpreter's: its next step realigns it.
+            if !interp_next && self.cpu.next_pc() & if self.cpu.thumb() { 1 } else { 3 } == 0 {
                 let thumb = self.cpu.thumb();
                 let pc = self.cpu.next_pc();
                 let j = jit();
