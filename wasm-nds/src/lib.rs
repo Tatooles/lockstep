@@ -32,6 +32,7 @@ pub mod bios;
 pub mod cart;
 pub mod gpu;
 pub mod gx;
+pub mod jit;
 pub mod nds;
 pub mod png;
 pub mod r3d;
@@ -48,6 +49,78 @@ static mut NDS: *mut Nds = core::ptr::null_mut();
 #[inline(always)]
 fn nds() -> &'static mut Nds {
     unsafe { &mut *NDS }
+}
+
+/// The machine, for the JIT's helpers (compiled code calls them).
+#[inline(always)]
+pub(crate) fn nds_mut() -> &'static mut Nds {
+    nds()
+}
+
+/// Points the helpers' `nds_mut()` at `n` (always the same machine). Called
+/// right before compiled code runs, so the pointer the helpers use is derived
+/// from the caller's `&mut` and the compiler can't assume the call leaves the
+/// machine untouched.
+#[inline(always)]
+pub(crate) fn lend(n: &mut Nds) {
+    unsafe { NDS = n as *mut Nds };
+}
+
+/// Run hot code through the ARM-to-Wasm JIT (1) or only the interpreter (0),
+/// on both CPUs.
+#[no_mangle]
+pub extern "C" fn set_jit(on: u32) {
+    nds().set_jit(on != 0);
+}
+
+/// JIT counters for CPU `cpu` (0 ARM9, 1 ARM7), numbered as in the GBA
+/// core's jit_stat: 0 compiled regions, 1 failed, 2 invalidated, 3 module
+/// bytes, 4 translated instructions, 5 calls into compiled code, 6
+/// interpreter steps (8 after compiled code asked for one, 9 at pcs with no
+/// entry, 10 at interpret-only entries, 11 where the prefetch didn't match),
+/// 7 translations dropped for a cost-accounting bug, 12 and 13 cycles run
+/// compiled and interpreted, 14 cache entries evicted, 15 size flushes.
+#[no_mangle]
+pub extern "C" fn jit_stat(cpu: u32, i: u32) -> f64 {
+    let j = jit::jit(cpu as usize & 1);
+    let s = j.stats;
+    (match i {
+        0 => s.compiled as u64,
+        1 => s.failed as u64,
+        2 => s.invalidated as u64,
+        3 => s.bytes,
+        4 => s.insns,
+        5 => s.calls,
+        6 => s.interp_steps,
+        7 => j.tr.bad_flow as u64,
+        8 => s.after_interp,
+        9 => s.miss,
+        10 => s.negative,
+        11 => s.pipe_mismatch,
+        12 => s.cycles_jit,
+        13 => s.cycles_interp,
+        14 => s.evicted,
+        15 => s.flushes as u64,
+        _ => 0,
+    }) as f64
+}
+
+/// Debugging and tests, for CPU `cpu`: op 0 stops compiling after `v`
+/// regions (bisecting), 1 returns the last compiled entry, 12 compiles a pc
+/// after `v` visits, 16 names generated functions (for profilers), 17 sets
+/// the module-byte cap.
+#[no_mangle]
+pub extern "C" fn jit_debug(cpu: u32, op: u32, v: u32) -> u32 {
+    let j = jit::jit(cpu as usize & 1);
+    match op {
+        0 => j.max_compiles = v,
+        1 => return j.last_pc,
+        12 => j.hot_threshold = v as u16,
+        16 => j.tr.names = v != 0,
+        17 => j.max_live_bytes = v as u64,
+        _ => {}
+    }
+    0
 }
 
 /// Reserve `len` bytes for the host to copy a ROM into.
@@ -248,6 +321,7 @@ pub extern "C" fn main_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn poke8(addr: u32, v: u32) {
     if addr >> 24 == 2 {
+        jit::note_main(addr);
         nds().sys.main[(addr & 0x3F_FFFF) as usize] = v as u8;
     }
 }

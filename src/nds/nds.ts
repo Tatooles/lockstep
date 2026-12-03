@@ -3,6 +3,8 @@
 // 4 KB pages through the nds_rom_read import, so a 512 MB cartridge never has
 // to fit in the Wasm heap.
 
+import { jitHost, type JitHost } from '../jit/install.ts';
+
 export const NDS_W = 256;
 export const NDS_H = 192;
 /** 33.51 MHz ARM7 / (355 dots x 263 lines x 6 cycles). */
@@ -55,6 +57,9 @@ interface Exports {
   poke8(a: number, v: number): void;
   poke16(a: number, v: number): void;
   poke32(a: number, v: number): void;
+  set_jit(on: number): void;
+  jit_stat(cpu: number, i: number): number;
+  jit_debug(cpu: number, op: number, v: number): number;
 }
 
 /** Floats in the core's audio ring: interleaved stereo at AUDIO_RATE. */
@@ -78,6 +83,8 @@ export class Nds {
   save!: Uint8Array;
   audioRing!: Float32Array;
   private readonly romId: Uint8Array;
+  /** Compiles the JIT's code (see src/jit/install.ts). */
+  readonly jit: JitHost = jitHost();
   private buffer: ArrayBuffer | null = null;
 
   static async create(module: WebAssembly.Module, rom: Uint8Array): Promise<Nds> {
@@ -109,12 +116,14 @@ export class Nds {
           const mem = new Uint8Array(this.x.memory.buffer, dst, len);
           mem.set(rom.subarray(off, off + len));
         },
+        jit_install: (ptr: number, len: number, slot: number) => this.jit.install(ptr, len, slot),
       },
     };
   }
 
   private attach(inst: WebAssembly.Instance): void {
     (this as { x: Exports }).x = inst.exports as unknown as Exports;
+    this.jit.attach(inst.exports);
     this.x.init(0, this.romLength);
     this.views();
     this.setTime(new Date());
@@ -150,6 +159,14 @@ export class Nds {
 
   set render(on: boolean) {
     this.x.set_render(on ? 1 : 0);
+  }
+
+  /**
+   * Run hot ARM9 and ARM7 code compiled to WebAssembly (src/jit) instead of
+   * interpreting it. Off by default.
+   */
+  set jitEnabled(on: boolean) {
+    this.x.set_jit(on ? 1 : 0);
   }
 
   set audio(on: boolean) {

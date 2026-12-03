@@ -17,6 +17,9 @@ strip = true
 [profile.dev]
 opt-level = 1
 
+[dependencies]
+arm-jit = { path = "../arm-jit" }
+
 [features]
 stats = []
 prof = []

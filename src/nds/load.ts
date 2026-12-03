@@ -22,7 +22,11 @@ export async function createNds(rom: Uint8Array): Promise<Nds> {
     throw new Error("This browser can't run WebAssembly, which the emulator needs. On iPhone, Lockdown Mode can turn it off.");
   }
   try {
-    return await Nds.create(await wasmModule(), rom);
+    const nds = await Nds.create(await wasmModule(), rom);
+    // The DS JIT is opt-in (?jit=1): it's about 1.3× in Chromium, no faster
+    // in Safari, and its compiled code costs memory.
+    nds.jitEnabled = typeof location !== 'undefined' && new URLSearchParams(location.search).get('jit') === '1';
+    return nds;
   } catch (err) {
     compiled = null;
     throw new Error(`The emulator failed to load: ${err instanceof Error ? err.message : String(err)}`);

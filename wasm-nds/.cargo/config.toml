@@ -1,0 +1,4 @@
+# Compiled code from the JIT is installed in our function table by the host,
+# so the table must be exported and growable.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--export-table", "-C", "link-arg=--growable-table"]
