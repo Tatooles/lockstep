@@ -138,6 +138,44 @@ impl Nds {
         self.arm7.reload(&mut Bus7(&mut self.sys));
     }
 
+    /// The CPUs and the system as raw bytes (see lib.rs save_state).
+    pub fn state_bytes(&mut self) -> Vec<u8> {
+        let mut v = Vec::new();
+        unsafe {
+            let parts: [(*const u8, usize); 3] = [
+                (&self.arm9 as *const _ as *const u8, core::mem::size_of::<Cpu>()),
+                (&self.arm7 as *const _ as *const u8, core::mem::size_of::<Cpu>()),
+                (&self.sys as *const _ as *const u8, core::mem::size_of::<Sys>()),
+            ];
+            for (p, n) in parts {
+                v.extend_from_slice(core::slice::from_raw_parts(p, n));
+            }
+        }
+        v
+    }
+
+    pub fn load_state_bytes(&mut self, b: &[u8]) {
+        let (rom, rom_len, render, audio) = (self.sys.rom, self.sys.rom_len, self.sys.gpu.render, self.sys.snd.enabled);
+        let mut off = 0;
+        unsafe {
+            let parts: [(*mut u8, usize); 3] = [
+                (&mut self.arm9 as *mut _ as *mut u8, core::mem::size_of::<Cpu>()),
+                (&mut self.arm7 as *mut _ as *mut u8, core::mem::size_of::<Cpu>()),
+                (&mut self.sys as *mut _ as *mut u8, core::mem::size_of::<Sys>()),
+            ];
+            for (p, n) in parts {
+                core::ptr::copy_nonoverlapping(b[off..off + n].as_ptr(), p, n);
+                off += n;
+            }
+        }
+        self.sys.rom = rom;
+        self.sys.rom_len = rom_len;
+        self.sys.rom_page_off = u32::MAX;
+        self.sys.gx.render_dirty = true;
+        self.sys.gpu.render = render;
+        self.sys.snd.enabled = audio;
+    }
+
     /// Run until the start of the next VBlank.
     pub fn run_frame(&mut self) {
         self.sys.frame_done = false;

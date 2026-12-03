@@ -213,20 +213,9 @@ pub extern "C" fn save_state() {
 /// Restore the machine from the state buffer (same core version and ROM).
 #[no_mangle]
 pub extern "C" fn load_state() {
-    let n = nds();
-    let (rom, rom_len, audio) = (n.sys.rom, n.sys.rom_len, n.sys.snd.enabled);
-    let p = state_ptr();
-    let mut off = 0;
-    for (dst, len) in state_parts() {
-        unsafe { core::ptr::copy_nonoverlapping(p.add(off), dst, len) };
-        off += len;
-    }
-    let s = &mut nds().sys;
-    s.rom = rom;
-    s.rom_len = rom_len;
-    s.rom_page_off = u32::MAX;
-    s.gx.render_dirty = true;
-    s.snd.enabled = audio;
+    let size = state_size() as usize;
+    let b = unsafe { core::slice::from_raw_parts(state_ptr(), size) };
+    nds().load_state_bytes(b);
 }
 
 /// Main RAM (4 MB at 0x02000000), for the tracker to read without side effects.

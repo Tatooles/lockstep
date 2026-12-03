@@ -9,12 +9,10 @@ is needed or used.
 
 ## Status
 
-Pokémon Platinum boots through the copyright screens, the Game Freak intro and
-the title screen into Professor Rowan's new-game intro. Text, menus, touch
-buttons and 2D sprites work. **3D isn't rendered yet**: the geometry engine is a
-stub (its FIFO is always empty, its IRQ is level-triggered so the SDK's async
-display-list sends finish), so 3D scenes (the overworld, battles, the title's
-Giratina) are blank.
+Pokémon Platinum and HeartGold boot through their intros, and Platinum plays
+from a new game into the overworld: 2D, 3D (the overworld, Rowan's scenes,
+the title's Giratina), touch, sound and saves all work. Save states are the
+raw machine (both CPUs and `Sys`), so they're tied to the core version.
 
 ## What's here
 
@@ -23,14 +21,17 @@ Giratina) are blank.
 | `src/arm.rs` | ARM interpreter for both CPUs, copied from `wasm-gba/src/cpu.rs`. `Bus::V5` selects ARMv5TE for the ARM9 (CLZ, BLX, LDRD/STRD, QADD family, SMULxy family, interworking loads to PC, MRC/MCR) at compile time, so each CPU gets its own monomorphized interpreter. |
 | `src/sys.rs` | Memory maps for both CPUs (main RAM, shared WRAM with WRAMCNT, ARM7 WRAM, ITCM/DTCM from CP15), IO, interrupts, timers, DMA (both sets, including card and GX FIFO modes), IPC sync and FIFOs, divider and square root, display timing, sound channel busy timing, CP15. |
 | `src/vram.rs` | VRAM banks A–I and their mapping, in 16 KB pages (overlapping banks are ORed on read). |
-| `src/gpu.rs` | Both 2D engines: text, affine and extended BGs (16-bit-entry affine tiles, 256-color and direct-color bitmaps, mode 6), extended palettes, tile and bitmap sprites with 1D boundaries, windows, blending, master brightness, VRAM display mode, screen swap. 3D register stub. |
+| `src/gpu.rs` | Both 2D engines: text, affine and extended BGs (16-bit-entry affine tiles, 256-color and direct-color bitmaps, mode 6), extended palettes, tile and bitmap sprites with 1D boundaries, windows, blending, master brightness, VRAM display mode, screen swap, and the 3D layer as BG0 (with its per-pixel alpha). |
+| `src/gx.rs` | The 3D geometry engine: command FIFO and ports, matrix stacks, lighting, texture coordinate transforms, strips, clipping, culling, viewport, box/position/vector tests, SWAP_BUFFERS at VBlank. |
+| `src/r3d.rs` | Software rasterizer: perspective-correct scanline fill, all seven texture formats, modulate/decal/toon/highlight/shadow, alpha test and blending, translucent polygon IDs, Z and W buffers, edge marking, fog, clear color and depth. |
+| `src/snd.rs` | The ARM7's 16 sound channels (PCM8, PCM16, IMA-ADPCM, PSG, noise) mixed into a stereo ring at 32768 Hz. |
 | `src/cart.rs` | Card commands (0xB7 reads, chip ID), ROM transfer timing and card IRQ/DMA; 512 KB SPI flash save on AUXSPI. |
-| `src/spi.rs` | Power management, a synthesized firmware image (header, Wi-Fi slots, user settings with English and a touchscreen calibration), and the touchscreen controller. |
+| `src/spi.rs` | Power management, a synthesized firmware image (header, Wi-Fi slots, user settings with English and a touchscreen calibration) whose flash takes writes, and the touchscreen controller. |
 | `src/rtc.rs` | The ARM7's serial RTC. |
 | `src/bios.rs` | HLE of both BIOSes' SWIs, plus a few words of real ARM code at the BIOS IRQ vectors. |
 | `src/nds.rs` | Direct boot (loads both binaries, sets up what the BIOS and firmware leave in RAM) and the frame loop, which runs the CPUs in turn in 512-tick slices up to the next event. |
 | `src/lib.rs` | The C ABI. |
-| `src/bin/run.rs` | Native runner: screenshots, scripted buttons and touches, PC profiler, memory dumps. |
+| `src/bin/run.rs` | Native runner: screenshots, scripted buttons and touches, save states (`--load`, `--save`), RAM dumps, WAV capture, PC profiler. |
 | `src/bin/sst.rs` | SingleStepTests ARM7TDMI runner (ARMv4 path). |
 
 Time is counted in ARM9 cycles. Memory timing is a rough model (about one
@@ -75,13 +76,16 @@ Platinum, power-on through the title into the intro (3000 frames), M-series Mac:
 - The 2D renderer is unoptimized (per-pixel VRAM lookups) and costs about as
   much as the CPUs.
 
+Platinum's overworld (Lucas's bedroom, 1200 frames, M-series Mac, native):
+11.7× real time with the CPUs only, 6.6× with both screens and 3D drawn. The
+3D rasterizer and the 2D renderer each cost about as much as the CPUs. At the
+ratios above that's roughly 3–4× on an iPhone in fast-forward (which skips
+drawing frames nobody sees). Much more than that needs a JIT.
+
 ## Not done
 
-- 3D (geometry engine and rasterizer), sound mixing, display capture, mosaic,
-  the 3D layer's blending.
+- Display capture, mosaic, 3D anti-aliasing, polygon/vertex RAM limits.
 - Save types other than 512 KB flash (fine for Pokémon D/P/Pt/HG/SS/B/W/B2/W2).
-- Measuring in browsers and on an iPhone; the overworld (blocked on 3D and on
-  getting through the intro by hand).
-- Speed work: page-table memory access, a cheaper renderer, idle-loop
-  detection for ARM code (the SDK mostly halts properly, so both CPUs already
-  idle 85–92% here).
+- Speed work: page-table memory access, a cheaper 2D renderer and rasterizer,
+  a JIT.
+- Gen 5 (Black/White) hasn't been tried.

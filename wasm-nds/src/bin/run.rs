@@ -37,6 +37,9 @@ fn main() {
         }
     }
     let wav: Option<String> = arg("--wav");
+    if let Some(p) = arg("--load") {
+        nds.load_state_bytes(&std::fs::read(p).unwrap());
+    }
     if let Some(t) = arg("--time") {
         nds.sys.rtc.secs = t.parse().unwrap();
     }
@@ -101,6 +104,15 @@ fn main() {
         }
     }
     let dt = t0.elapsed().as_secs_f64();
+    if let Some(p) = arg("--save") {
+        std::fs::write(p, nds.state_bytes()).unwrap();
+    }
+    if let Some(p) = arg("--ram") {
+        std::fs::write(p, &nds.sys.main[..]).unwrap();
+    }
+    if let Some(p) = arg("--png-end") {
+        std::fs::write(&p, lockstep_nds::png::screens(&nds.sys.gpu.top, &nds.sys.gpu.bottom)).unwrap();
+    }
     if let Some(path) = &wav {
         let mut out = Vec::new();
         let data_len = (pcm.len() * 2) as u32;
