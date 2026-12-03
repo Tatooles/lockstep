@@ -756,7 +756,8 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
         </>
       )}
 
-      {session.data && (
+      {/* Endless Repel isn't wired up for DS games yet. */}
+      {session.data && session.system !== 'nds' && (
         <>
           <h3>Game helpers</h3>
           <Toggle

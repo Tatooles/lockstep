@@ -6,10 +6,12 @@
 // screen's data pointer, which points at the battle system while one runs.
 
 import type { BattleExtras, BattleMonData, EnemyData, MonData, Snapshot } from '../run/events.ts';
-import { BATTLE_TYPE, SPECIES_COUNT, type Gen4Data, type Gen4Family } from './rom.ts';
+import { BATTLE_TYPE, SPECIES_COUNT, type Gen4Data, type Gen4Family, type Gen4Version } from './rom.ts';
 import { decodeName } from './text.ts';
 
 interface Layout {
+  /** The version these addresses were measured in. Its sibling finds the save pointer nearby and shifts the rest to match. */
+  verified: Gen4Version;
   /** Pointer to the save data; the general block is at this pointer plus `general`. */
   base: number;
   general: number;
@@ -20,16 +22,19 @@ interface Layout {
   bag: [number, number];
   /** Current map id, warp, x and z (32 bits each). */
   location: number;
-  storage: number;
-  /** Bytes from one PC box to the next. */
+  /** The PC: the first box, the bytes from one box to the next, and the current box number. */
+  boxes: number;
   boxStride: number;
-  /** Battles: a word that's set only while one runs, and the current screen's data pointer. */
+  currentBox: number;
+  /** Battles: a word that's set only while one runs (0 if the game has none: then a valid setup is the signal), and the current screen's data pointer. */
   battleFlag: number;
   appData: number;
-  /** BattleSystem fields: battle context, party copies, battle setup. */
+  /** BattleSystem fields: battle type, battle context, party copies. */
+  sysType: number;
   sysCtx: number;
   sysParties: number;
-  sysSetup: number;
+  /** The battle setup (trainer ids and names): a pointer, then offsets to follow from it. */
+  setupPath: number[];
   /** BattleContext offset of the battlers. */
   ctxMons: number;
 }
@@ -37,9 +42,21 @@ interface Layout {
 const LAYOUTS: Partial<Record<Gen4Family, Layout>> = {
   // Verified in Platinum (US): new game through the first rival battle.
   pt: {
+    verified: 'platinum',
     base: 0x02101d2c, general: 0xcff4, trainer: 0x68, party: 0xa0, bag: [0x630, 0xda0], location: 0x1280,
-    storage: 0xcf2c, boxStride: 30 * 136,
-    battleFlag: 0x02101de8, appData: 0x021bf680, sysCtx: 0x30, sysParties: 0x68, sysSetup: 0x10c, ctxMons: 0x2d40,
+    boxes: 0xcf30, boxStride: 30 * 136, currentBox: 0xcf2c,
+    battleFlag: 0x02101de8, appData: 0x021bf680, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, ctxMons: 0x2d40,
+    // Field system -> battle task -> its setup.
+    setupPath: [0x02101dec, 0x34c, 0x38],
+  },
+  // Verified in HeartGold (US): new game through the first wild battle. SoulSilver
+  // shares the code, so it uses these with its own save pointer.
+  hgss: {
+    verified: 'heartgold',
+    base: 0x0211186c, general: 0xcff0, trainer: 0x64, party: 0x98, bag: [0x644, 0xddc], location: 0x1234,
+    boxes: 0xf700, boxStride: 0x1000, currentBox: 0x21700,
+    battleFlag: 0, appData: 0x021d1110, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, ctxMons: 0x2d40,
+    setupPath: [0x020f7290, 0x18, 0x38],
   },
 };
 
@@ -77,7 +94,9 @@ function crypt(src: Uint8Array, dst: Uint8Array, seed: number): void {
 
 export class Gen4Reader {
   private readonly data: Gen4Data;
-  private readonly L: Layout;
+  private L: Layout;
+  /** False until a sibling version's save pointer has been found. */
+  private located: boolean;
   private readonly blocks = new Uint8Array(128);
   private readonly stats = new Uint8Array(100);
   private boxCache: { raw: Uint8Array; mon: MonData | null }[] = [];
@@ -88,6 +107,37 @@ export class Gen4Reader {
     const L = LAYOUTS[data.gameFamily];
     if (!L) throw new Error(`No RAM layout for ${data.version}`);
     this.L = L;
+    this.located = data.version === L.verified;
+  }
+
+  /** The save looks real behind this pointer: a trainer name and a party of capacity 6. */
+  private saveAt(base: number): boolean {
+    const L = this.L;
+    const ptr = this.u32(base);
+    const general = ptr + L.general;
+    if (!this.ok(ptr) || !this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride))) return false;
+    return this.u32(general + L.party - 8) === 6 && this.u32(general + L.party - 4) <= 6 && !!decodeName(this.bytes(general + L.trainer, 16), 0, 8);
+  }
+
+  /** In the sibling version, look for the save pointer near the measured one and move the other static addresses by as much. */
+  private locate(): boolean {
+    const L = this.L;
+    for (let d = 0; d <= 0x400; d += 4) {
+      for (const base of d ? [L.base + d, L.base - d] : [L.base]) {
+        if (!this.saveAt(base)) continue;
+        const shift = base - L.base;
+        this.L = {
+          ...L,
+          base,
+          battleFlag: L.battleFlag && L.battleFlag + shift,
+          appData: L.appData + shift,
+          setupPath: [L.setupPath[0] + shift, ...L.setupPath.slice(1)],
+        };
+        this.located = true;
+        return true;
+      }
+    }
+    return false;
   }
 
   private u8(a: number): number {
@@ -179,9 +229,8 @@ export class Gen4Reader {
     };
   }
 
-  private readBox(storage: number): MonData[] {
+  private readBox(first: number): MonData[] {
     const out: MonData[] = [];
-    const first = storage + 4;
     for (let i = 0; i < BOXES * BOX_SIZE; i++) {
       const a = first + Math.floor(i / BOX_SIZE) * this.L.boxStride + (i % BOX_SIZE) * MON;
       if (!this.ok(a, MON)) break;
@@ -239,17 +288,22 @@ export class Gen4Reader {
   /** The battle in progress: its type, the foe and your Pokémon on the field. */
   private battle(party: MonData[]): Pick<Snapshot, 'inBattle' | 'battleType' | 'enemy' | 'battleMon' | 'activeSlot' | 'activeHp' | 'field'> | null {
     const L = this.L;
-    if (!this.ok(L.battleFlag) || !this.u32(L.battleFlag)) return null;
+    // Platinum has a static in-battle flag; HGSS doesn't, so there a valid setup is the signal.
+    if (L.battleFlag && (!this.ok(L.battleFlag) || !this.u32(L.battleFlag))) return null;
     const sys = this.u32(L.appData);
-    if (!this.ok(sys, L.sysSetup + 4)) return null;
+    if (!this.ok(sys, L.sysParties + 16)) return null;
     const parties = [0, 1, 2, 3].map((i) => this.u32(sys + L.sysParties + i * 4));
     if (!parties.every((p) => this.isParty(p))) return null;
-    const setup = this.u32(sys + L.sysSetup);
     const ctx = this.u32(sys + L.sysCtx);
-    if (!this.ok(setup, 0x80) || !this.ok(ctx, L.ctxMons + 4 * BM)) return null;
-    const battleType = this.u32(setup);
+    if (!this.ok(ctx, L.ctxMons + 4 * BM)) return null;
+    const battleType = this.u32(sys + L.sysType);
     const trainer = battleType & BATTLE_TYPE.TRAINER;
-    const trainerNo = trainer ? this.u32(setup + 0x1c) : 0;
+    // The setup has the trainer's id and the name the battle shows (your rival's chosen name).
+    let setup = this.u32(L.setupPath[0]);
+    for (const off of L.setupPath.slice(1)) setup = this.ok(setup + off) ? this.u32(setup + off) : 0;
+    const setupOk = this.ok(setup, 0x80) && this.u32(setup) === battleType && this.isParty(this.u32(setup + 4));
+    if (!L.battleFlag && !setupOk) return null;
+    const trainerNo = trainer && setupOk ? this.u32(setup + 0x1c) : 0;
 
     const mons = ctx + L.ctxMons;
     const mine = this.battleMonAt(mons);
@@ -267,7 +321,7 @@ export class Gen4Reader {
     let enemy: EnemyData | null = null;
     if (enemyMon || live) {
       const t = trainerNo ? this.data.trainer(trainerNo) : null;
-      const name = trainer ? decodeName(this.bytes(setup + 0x70, 16), 0, 8) : '';
+      const name = trainer && setupOk ? decodeName(this.bytes(setup + 0x70, 16), 0, 8) : '';
       enemy = {
         species: live ? foe.species : enemyMon!.species,
         level: live ? foe.level : enemyMon!.level,
@@ -312,14 +366,15 @@ export class Gen4Reader {
 
   read(main: Uint8Array): Snapshot {
     this.ram = main;
-    const L = this.L;
     const empty: Snapshot = {
       valid: false, mapId: 0, inBattle: 0, battleType: 0, badges: 0, playerName: '', playerId: 0, money: 0,
       party: [], box: [], boxNum: 1, enemy: null, activeSlot: 0, activeHp: null, battleMon: null, playSeconds: 0, bag: {}, x: 0, y: 0,
     };
+    if (!this.located && !this.locate()) return empty;
+    const L = this.L;
     const ptr = this.u32(L.base);
     const general = ptr + L.general;
-    if (!this.ok(ptr) || !this.ok(general, L.storage + 4 + BOXES * L.boxStride)) return empty;
+    if (!this.ok(ptr) || !this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride))) return empty;
     const tr = general + L.trainer;
     const playerName = decodeName(this.bytes(tr, 16), 0, 8);
     const count = this.u32(general + L.party - 4);
@@ -335,7 +390,6 @@ export class Gen4Reader {
     const b = this.battle(party);
     let badges = this.u8(tr + 0x1a);
     if (this.data.gameFamily === 'hgss') badges |= this.u8(tr + 0x1f) << 8;
-    const storage = general + L.storage;
     return {
       valid: true,
       mapId: this.u32(general + L.location),
@@ -346,8 +400,8 @@ export class Gen4Reader {
       playerId: this.u32(tr + 0x10),
       money: this.u32(tr + 0x14),
       party,
-      box: this.readBox(storage),
-      boxNum: (this.u32(storage) % BOXES) + 1,
+      box: this.readBox(general + L.boxes),
+      boxNum: (this.u32(general + L.currentBox) % BOXES) + 1,
       enemy: b?.enemy ?? null,
       activeSlot: b?.activeSlot ?? 0,
       activeHp: b?.activeHp ?? null,
