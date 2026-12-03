@@ -199,6 +199,7 @@ impl Nds {
 
     #[inline(never)]
     fn run9(&mut self, target: u64) {
+        let _p = crate::prof::time(0);
         let sys = &mut self.sys;
         if !sys.halted[ARM9] {
             let cpu = &mut self.arm9;
@@ -235,6 +236,7 @@ impl Nds {
 
     #[inline(never)]
     fn run7(&mut self, target: u64) {
+        let _p = crate::prof::time(1);
         let sys = &mut self.sys;
         if !sys.halted[ARM7] {
             let cpu = &mut self.arm7;

@@ -720,6 +720,7 @@ impl Gx {
 
 impl Sys {
     fn gx_submit(&mut self, cmd: u8, n: usize) {
+        let _p = crate::prof::time(5);
         let g = &mut self.gx;
         if g.swap_pending {
             if g.q_len + n + 1 > QUEUE {

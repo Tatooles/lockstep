@@ -510,6 +510,25 @@ impl Default for Cpu {
     }
 }
 
+/// Byte offsets of the fields compiled code reads and writes, for the JIT:
+/// r, n, z, c, v, cpsr, seq, pipe, idle_pc, idle_pure, idle_seen.
+pub fn jit_offsets() -> [usize; 11] {
+    use core::mem::offset_of;
+    [
+        offset_of!(Cpu, r),
+        offset_of!(Cpu, n),
+        offset_of!(Cpu, z),
+        offset_of!(Cpu, c),
+        offset_of!(Cpu, v),
+        offset_of!(Cpu, cpsr),
+        offset_of!(Cpu, seq),
+        offset_of!(Cpu, pipe),
+        offset_of!(Cpu, idle_pc),
+        offset_of!(Cpu, idle_pure),
+        offset_of!(Cpu, idle_seen),
+    ]
+}
+
 impl Cpu {
     pub fn new() -> Cpu {
         Cpu {

@@ -300,6 +300,7 @@ impl Sys {
     }
 
     pub fn run_events(&mut self) {
+        let _p = crate::prof::time(2);
         while self.next_event <= self.now {
             let mut ev = 0;
             for i in 1..NEV {
@@ -1613,6 +1614,7 @@ impl Sys {
     }
 
     fn dma_run(&mut self, cpu: usize, ch: usize) {
+        let _p = crate::prof::time(6);
         let d = self.dma[cpu][ch];
         let wide = d.cnt & (1 << 26) != 0;
         let mut count = if cpu == ARM9 {

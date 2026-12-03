@@ -1,5 +1,8 @@
 // Native test driver for the GBA core.
-//   run <rom> [frames] [--png out.png] [--keys frame:mask,...] [--bench] [--r12]
+//   run <rom> [frames] [--png out.png] [--keys frame:mask,...] [--bench] [--r12] [--jit]
+//
+// --jit translates hot code as the JIT would (nothing runs compiled natively);
+// a debug build then checks the translator's assertions.
 //
 // --r12 prints r12, which jsmolka's gba-tests leave as 0 on success or the
 // number of the first failing test.
@@ -75,6 +78,9 @@ fn main() {
     if args.iter().any(|a| a == "--audio") {
         g.sys.set_audio(true);
     }
+    if args.iter().any(|a| a == "--jit") {
+        g.set_jit(true);
+    }
     // Key script: "frame:mask,frame:mask" (mask stays until the next entry).
     let script: Vec<(u32, u16)> = arg("--keys")
         .map(|s| {
@@ -131,6 +137,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--r12") {
         println!("r12 = {}", g.cpu.r[12]);
+    }
+    if args.iter().any(|a| a == "--jit") {
+        let j = lockstep_gba::jit::jit();
+        println!("jit: {} translated, {} failed, {} bad cost flow", j.stats.compiled, j.stats.failed, j.tr.bad_flow);
     }
     println!(
         "pc {:08x} cpsr {:08x} halted {} frames {} busy {:.0}% vblanks(iwram counter) {}",

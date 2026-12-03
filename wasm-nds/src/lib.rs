@@ -7,6 +7,27 @@
 // Black 2/White 2 ROM never has to fit in the Wasm heap.
 
 pub mod arm;
+/// Wall-clock time per subsystem (native profiling, `prof` feature).
+pub mod prof {
+    pub const NAMES: [&str; 8] = ["arm9", "arm7", "events", "render2d", "render3d", "gx", "dma", "snd"];
+    pub static mut NS: [u64; 8] = [0; 8];
+    #[cfg(feature = "prof")]
+    pub struct Guard(usize, std::time::Instant);
+    #[cfg(feature = "prof")]
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { NS[self.0] += self.1.elapsed().as_nanos() as u64 };
+        }
+    }
+    #[cfg(feature = "prof")]
+    #[inline(always)]
+    pub fn time(i: usize) -> Guard {
+        Guard(i, std::time::Instant::now())
+    }
+    #[cfg(not(feature = "prof"))]
+    #[inline(always)]
+    pub fn time(_i: usize) {}
+}
 pub mod bios;
 pub mod cart;
 pub mod gpu;

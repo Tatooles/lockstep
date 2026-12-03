@@ -14,6 +14,7 @@ impl Sys {
                 // SoftReset
                 let ram_flag = self.iwram[0x7FFA];
                 self.iwram[0x7E00..].fill(0);
+                crate::jit::flush();
                 cpu.skip_bios(if ram_flag != 0 { 0x0200_0000 } else { 0x0800_0000 });
                 return Swi::Jump;
             }
@@ -100,9 +101,11 @@ impl Sys {
         self.io_write16(0x0400_0000, 0x0080);
         if flags & 1 != 0 {
             self.ewram.fill(0);
+            crate::jit::flush();
         }
         if flags & 2 != 0 {
             self.iwram[..0x7E00].fill(0);
+            crate::jit::flush();
         }
         if flags & 4 != 0 {
             self.palette.fill(0);

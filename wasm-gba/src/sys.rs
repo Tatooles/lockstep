@@ -351,6 +351,8 @@ impl Sys {
             self.wait32[seq][15] = sram;
         }
         self.prefetch = v & 0x4000 != 0;
+        // Compiled code has fetch costs baked in.
+        crate::jit::retime(self);
     }
 
     // ---- ROM ----
@@ -461,8 +463,14 @@ impl Sys {
 
     pub fn write8_raw(&mut self, addr: u32, v: u8) {
         match addr >> 24 {
-            0x02 => self.ewram[(addr & 0x3FFFF) as usize] = v,
-            0x03 => self.iwram[(addr & 0x7FFF) as usize] = v,
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                self.ewram[(addr & 0x3FFFF) as usize] = v
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                self.iwram[(addr & 0x7FFF) as usize] = v
+            }
             0x04 => self.io_write8(addr, v),
             0x05 => wr16(&mut self.palette, (addr & 0x3FE) as usize, v as u16 * 0x101),
             0x06 => {
@@ -487,8 +495,14 @@ impl Sys {
         }
         let addr = addr & !1;
         match addr >> 24 {
-            0x02 => wr16(&mut self.ewram, (addr & 0x3FFFE) as usize, v),
-            0x03 => wr16(&mut self.iwram, (addr & 0x7FFE) as usize, v),
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                wr16(&mut self.ewram, (addr & 0x3FFFE) as usize, v)
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                wr16(&mut self.iwram, (addr & 0x7FFE) as usize, v)
+            }
             0x04 => self.io_write16(addr, v),
             0x05 => wr16(&mut self.palette, (addr & 0x3FE) as usize, v),
             0x06 => wr16(&mut self.vram, vram_index(addr), v),
@@ -505,8 +519,14 @@ impl Sys {
         }
         let addr = addr & !3;
         match addr >> 24 {
-            0x02 => wr32(&mut self.ewram, (addr & 0x3FFFC) as usize, v),
-            0x03 => wr32(&mut self.iwram, (addr & 0x7FFC) as usize, v),
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                wr32(&mut self.ewram, (addr & 0x3FFFC) as usize, v)
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                wr32(&mut self.iwram, (addr & 0x7FFC) as usize, v)
+            }
             0x04 => {
                 self.io_write16(addr, v as u16);
                 self.io_write16(addr + 2, (v >> 16) as u16);
@@ -916,8 +936,14 @@ impl Bus for Sys {
     fn write8(&mut self, addr: u32, v: u8, seq: bool) {
         self.now += self.wait16[seq as usize][((addr >> 24) & 0xF) as usize] as u64;
         match addr >> 24 {
-            0x02 => unsafe { *self.ewram.get_unchecked_mut((addr & 0x3FFFF) as usize) = v },
-            0x03 => unsafe { *self.iwram.get_unchecked_mut((addr & 0x7FFF) as usize) = v },
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                unsafe { *self.ewram.get_unchecked_mut((addr & 0x3FFFF) as usize) = v }
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                unsafe { *self.iwram.get_unchecked_mut((addr & 0x7FFF) as usize) = v }
+            }
             _ => self.write8_raw(addr, v),
         }
     }
@@ -927,8 +953,14 @@ impl Bus for Sys {
         let r = ((addr >> 24) & 0xF) as usize;
         self.now += self.wait16[seq as usize][r] as u64;
         match addr >> 24 {
-            0x02 => wr16(&mut self.ewram, (addr & 0x3FFFE) as usize, v),
-            0x03 => wr16(&mut self.iwram, (addr & 0x7FFE) as usize, v),
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                wr16(&mut self.ewram, (addr & 0x3FFFE) as usize, v)
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                wr16(&mut self.iwram, (addr & 0x7FFE) as usize, v)
+            }
             _ => self.write16_raw(addr, v),
         }
     }
@@ -938,8 +970,14 @@ impl Bus for Sys {
         let r = ((addr >> 24) & 0xF) as usize;
         self.now += self.wait32[seq as usize][r] as u64;
         match addr >> 24 {
-            0x02 => wr32(&mut self.ewram, (addr & 0x3FFFC) as usize, v),
-            0x03 => wr32(&mut self.iwram, (addr & 0x7FFC) as usize, v),
+            0x02 => {
+                crate::jit::note_ewram(addr);
+                wr32(&mut self.ewram, (addr & 0x3FFFC) as usize, v)
+            }
+            0x03 => {
+                crate::jit::note_iwram(addr);
+                wr32(&mut self.iwram, (addr & 0x7FFC) as usize, v)
+            }
             _ => self.write32_raw(addr, v),
         }
     }

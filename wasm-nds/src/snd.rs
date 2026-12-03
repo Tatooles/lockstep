@@ -82,6 +82,7 @@ impl Sys {
     }
 
     pub fn snd_mix(&mut self, until: u64) {
+        let _p = crate::prof::time(7);
         let target = until.saturating_mul(RATE);
         if !self.snd.enabled {
             self.snd.last = target;
