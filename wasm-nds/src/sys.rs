@@ -8,6 +8,8 @@
 use crate::arm::{Bus, Cpu, Swi};
 use crate::cart::Cart;
 use crate::gpu::Gpu;
+use crate::gx::Gx;
+use crate::r3d::R3d;
 use crate::rtc::Rtc;
 use crate::spi::Spi;
 use crate::vram::{Vram, R_ARM7};
@@ -168,6 +170,8 @@ pub struct Sys {
     pub in_hblank: bool,
     pub powcnt1: u16,
     pub gpu: Gpu,
+    pub gx: Gx,
+    pub r3d: R3d,
 
     // ---- math ----
     pub divcnt: u16,
@@ -367,6 +371,7 @@ impl Sys {
                     self.dma_trigger(c, DMA_VBLANK);
                 }
                 self.gpu_vblank();
+                self.gx_vblank();
                 self.frame_done = true;
                 self.frames += 1;
             } else if self.vcount == 262 {
@@ -945,7 +950,7 @@ impl Sys {
                     0
                 }
             }
-            0x0400_0600 => self.gx_stat(),
+            0x0400_0600..=0x0400_06A3 => self.gx_read32(addr & 0xFFF),
             _ => self.io9_read16(addr) as u32 | ((self.io9_read16(addr + 2) as u32) << 16),
         }
     }

@@ -26,6 +26,8 @@ pub struct Engine {
     obj_prio: [u8; W],
     obj_flags: [u8; W],
     line: [u16; W],
+    /// Alpha of the 3D layer (BG0 on engine A) this line, 0..31.
+    bg0a: [u8; W],
 }
 
 pub struct Gpu {
@@ -54,6 +56,14 @@ fn blend(a: u16, b: u16, eva: u32, evb: u32) -> u16 {
     let ch = |s: u32| -> u32 {
         let x = ((a as u32 >> s) & 31) * eva + ((b as u32 >> s) & 31) * evb;
         (x >> 4).min(31)
+    };
+    (ch(0) | ch(5) << 5 | ch(10) << 10) as u16
+}
+
+fn blend32(a: u16, b: u16, eva: u32, evb: u32) -> u16 {
+    let ch = |s: u32| -> u32 {
+        let x = ((a as u32 >> s) & 31) * eva + ((b as u32 >> s) & 31) * evb;
+        (x >> 5).min(31)
     };
     (ch(0) | ch(5) << 5 | ch(10) << 10) as u16
 }
@@ -184,7 +194,7 @@ impl Sys {
                 continue;
             }
             match (i, bgmode) {
-                (0, _) if e == 0 && dispcnt & 8 != 0 => {} // 3D: not rendered yet
+                (0, _) if e == 0 && dispcnt & 8 != 0 => self.bg_3d(y),
                 (0 | 1, _) => self.bg_text(e, i, y, dispcnt),
                 (2, 0 | 1 | 3) => self.bg_text(e, i, y, dispcnt),
                 (2, 2 | 4) => self.bg_affine(e, i, dispcnt),
@@ -212,6 +222,27 @@ impl Sys {
         }
         self.compose(e, y, dispcnt);
         self.master_bright(e);
+    }
+
+    /// The 3D layer, scrolled horizontally by BG0HOFS.
+    fn bg_3d(&mut self, y: usize) {
+        if self.gx.render_dirty {
+            self.render_3d();
+        }
+        let hofs = (self.regs(0).r16(0x10) & 0x1FF) as i32;
+        let hofs = if hofs >= 256 { hofs - 512 } else { hofs };
+        let eng = &mut self.gpu.eng[0];
+        for x in 0..W {
+            let sx = x as i32 + hofs;
+            if !(0..W as i32).contains(&sx) {
+                eng.bg[0][x] = TRANSPARENT;
+                continue;
+            }
+            let i = y * W + sx as usize;
+            let a = self.r3d.alpha[i];
+            eng.bg0a[x] = a;
+            eng.bg[0][x] = if a == 0 { TRANSPARENT } else { self.r3d.color[i] & 0x7FFF };
+        }
     }
 
     #[inline(always)]
@@ -689,7 +720,11 @@ impl Sys {
             let semi = top.1 == 4 && eng.obj_flags[x] & OBJ_SEMI != 0;
             let first = bldcnt & (1 << top.1) != 0;
             let second = bldcnt & (1 << (8 + bot.1)) != 0;
-            if semi && second {
+            let is3d = top.1 == 0 && e == 0 && dispcnt & 8 != 0;
+            if is3d && second && eng.bg0a[x] < 31 {
+                let a = eng.bg0a[x] as u32;
+                c = blend32(top.0, bot.0, a + 1, 31 - a);
+            } else if semi && second {
                 c = blend(top.0, bot.0, eva, evb);
             } else if w & 0x20 != 0 && first {
                 match effect {
@@ -716,39 +751,5 @@ impl Sys {
             2 => line.iter_mut().for_each(|c| *c = darken(*c, f)),
             _ => {}
         }
-    }
-
-    // ---- 3D engine registers (stub) ----
-
-    pub fn gx_stat(&self) -> u32 {
-        // FIFO empty and less than half full; geometry engine idle.
-        (1 << 25) | (1 << 26) | ((self.io9[0x603] as u32 & 0xC0) << 24)
-    }
-
-    pub fn gx_read16(&mut self, a: u32) -> u16 {
-        u16::from_le_bytes([self.io9[a as usize], self.io9[a as usize + 1]])
-    }
-
-    pub fn gx_write16(&mut self, a: u32, _v: u16) {
-        self.gpu.gx_cmds += 1;
-        if a == 0x602 {
-            self.gx_irq_check();
-        }
-    }
-
-    /// The geometry FIFO IRQ is level-triggered: with the stub FIFO always
-    /// empty, it stays asserted while GXSTAT asks for "less than half full"
-    /// or "empty" interrupts.
-    pub fn gx_irq_check(&mut self) {
-        let mode = self.io9[0x603] >> 6;
-        if mode == 1 || mode == 2 {
-            self.request_irq(crate::sys::ARM9, crate::sys::IRQ_GXFIFO);
-        }
-    }
-
-    pub fn gx_write32(&mut self, a: u32, v: u32) {
-        let i = a as usize;
-        self.io9[i..i + 4].copy_from_slice(&v.to_le_bytes());
-        self.gpu.gx_cmds += 1;
     }
 }

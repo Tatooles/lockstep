@@ -125,7 +125,9 @@ impl Vram {
     #[inline(always)]
     fn page(reg: usize, addr: u32) -> usize {
         let pages = PAGES[reg];
-        PAGE_BASE[reg] + ((addr >> 14) as usize % pages)
+        // LCDC (656 KB) isn't a power of two: take the offset from 0x06800000.
+        let a = if reg == R_LCDC { addr & 0xF_FFFF } else { addr };
+        PAGE_BASE[reg] + ((a >> 14) as usize % pages)
     }
 
     /// Byte offset into `mem` for a region address, if one bank is mapped.
@@ -186,7 +188,7 @@ impl Vram {
 
     /// Where `addr` lands in `bank` (which is known to be mapped to its page).
     fn bank_offset(&self, bank: usize, reg: usize, addr: u32) -> usize {
-        let a = addr % (PAGES[reg] as u32 * 0x4000);
+        let a = if reg == R_LCDC { addr & 0xF_FFFF } else { addr } % (PAGES[reg] as u32 * 0x4000);
         (BANK_OFF[bank] + (a.wrapping_sub(self.bank_start[bank]) % BANK_SIZE[bank])) as usize
     }
 

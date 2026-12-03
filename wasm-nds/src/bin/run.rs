@@ -59,6 +59,26 @@ fn main() {
         if shots.contains(&(f + 1)) {
             let p = format!("{prefix}-{}.png", f + 1);
             std::fs::write(&p, lockstep_nds::png::screens(&nds.sys.gpu.top, &nds.sys.gpu.bottom)).unwrap();
+            if std::env::var("NDS_GX").is_ok() {
+                nds.sys.render_3d();
+                let g = &nds.sys.gx;
+                let b = g.build ^ 1;
+                println!("vramcnt {:02X?}", nds.sys.vram.cnt);
+                for p in g.bufs[b][..g.npolys[b].min(3)].iter() {
+                    let base = (p.tex & 0xFFFF) * 8;
+                    let t: Vec<u8> = (0..16).map(|i| nds.sys.vram.read8(lockstep_nds::vram::R_TEX, base + i)).collect();
+                    let pal: Vec<u16> = (0..8).map(|i| nds.sys.vram.read16(lockstep_nds::vram::R_TEXPAL, p.pltt * 16 + i * 2)).collect();
+                    println!("tex@{base:05X} {t:02X?} pal {pal:04X?}");
+                }
+                let conv = |c: u16, a: u8| -> u32 { if a == 0 { 0xFF00FF00 } else { let r=(c&31) as u32; let g=((c>>5)&31) as u32; let b=((c>>10)&31) as u32; 0xFF000000 | (b<<19) | (g<<11) | (r<<3) } };
+                let buf: Vec<u32> = (0..256*192).map(|i| conv(nds.sys.r3d.color[i], nds.sys.r3d.alpha[i])).collect();
+                std::fs::write(format!("{prefix}-{}-3d.png", f + 1), lockstep_nds::png::screens(&buf, &nds.sys.gpu.bottom)).unwrap();
+                println!("frame {}: {} polys (param {}), disp3dcnt {:04X}", f + 1, g.npolys[b], g.render_param, u16::from_le_bytes([nds.sys.io9[0x60], nds.sys.io9[0x61]]));
+                for p in g.bufs[b][..g.npolys[b].min(12)].iter() {
+                    let vs: Vec<String> = p.v[..p.n as usize].iter().map(|v| format!("({:.0},{:.0} z{:.3} w{:.2} c{:.0}/{:.0}/{:.0} st{:.0},{:.0})", v.x, v.y, v.z, v.w, v.c[0], v.c[1], v.c[2], v.s, v.t)).collect();
+                    println!("  attr {:08X} tex {:08X} pl {:04X}: {}", p.attr, p.tex, p.pltt, vs.join(" "));
+                }
+            }
         }
         if every != 0 && (f + 1) % every == 0 {
             report(&nds, f + 1);

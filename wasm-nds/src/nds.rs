@@ -48,6 +48,7 @@ impl Nds {
         bios::build_bios9(&mut s.bios9);
         bios::build_bios7(&mut s.bios7);
         s.vram.reset();
+        s.gx.reset();
         s.spi.init();
         s.rtc.reset();
         s.rtc.secs = 24 * 365 * 86400; // until the host sets the clock
