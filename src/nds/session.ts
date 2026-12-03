@@ -94,6 +94,8 @@ export class NdsSession {
   /** In-game saves seen (the core's dirty bit is consumed when read) and the newest one in storage. */
   private saveGen = 0;
   private storedGen = 0;
+  /** Emulation is held while the cartridge save is swapped (slot loads, imports), so the game can't write meanwhile. */
+  private holds = 0;
 
   private view: SessionView;
   private listeners = new Set<() => void>();
@@ -287,7 +289,7 @@ export class NdsSession {
     this.last = now;
     if (dt > 100) dt = FRAME_MS;
     else if (dt > 0) this.vsyncMs = this.vsyncMs ? this.vsyncMs * 0.95 + dt * 0.05 : dt;
-    if (this.paused || this.hidden) return;
+    if (this.paused || this.hidden || this.holds) return;
     const nds = this.nds;
     if (now - this.clockAt > 1000) {
       this.clockAt = now;
@@ -512,9 +514,14 @@ export class NdsSession {
     if (!this.canUseStates()) throw new Error('Save states are disabled for this run');
     const rec = await db.getState<Uint8Array>(this.rom.key, slot);
     if (!rec) return false;
-    // Keep a pending in-game save before the state replaces it in memory (a failed write stops the load).
-    await this.persistSave();
-    this.nds.loadState(rec.state);
+    this.holds++;
+    try {
+      // Keep a pending in-game save before the state replaces it in memory (a failed write stops the load).
+      await this.persistSave();
+      this.nds.loadState(rec.state);
+    } finally {
+      this.holds--;
+    }
     this.updateSaved();
     this.nds.setTime(new Date());
     this.tracker.resync();
@@ -591,12 +598,27 @@ export class NdsSession {
     const len = this.nds.save.length;
     // Other emulators' .sav files may carry a footer after the flash contents.
     if (data.length < len) throw new Error(`Save file is ${data.length} bytes; expected ${len}`);
-    this.nds.save.set(data.subarray(0, len));
-    this.saveGen++;
-    this.updateSaved();
-    await this.persistSave();
-    await db.deleteState(this.rom.key, 'resume');
-    this.reset();
+    this.holds++;
+    try {
+      // Store any pending in-game save first, so a failed import can put it back.
+      await this.persistSave();
+      const before = this.nds.save.slice();
+      this.nds.save.set(data.subarray(0, len));
+      this.saveGen++;
+      try {
+        await this.persistSave();
+      } catch (err) {
+        this.nds.save.set(before);
+        this.storedGen = this.saveGen;
+        throw err;
+      } finally {
+        this.updateSaved();
+      }
+      await db.deleteState(this.rom.key, 'resume');
+      this.reset();
+    } finally {
+      this.holds--;
+    }
   }
 
   async destroy(): Promise<void> {

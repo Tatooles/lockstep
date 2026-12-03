@@ -36,6 +36,7 @@ export function App() {
     } catch (err) {
       // Leave anyway: a failed final write (storage full) must not strand the player.
       console.warn('Saving on exit failed', err);
+      setError(`Your latest progress couldn’t be saved on this device: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSession(null);
     }
