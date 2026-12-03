@@ -544,6 +544,19 @@ impl Nds {
     /// Nds::run9/run7's loop with compiled code: runs CPU I until `target`
     /// or a halt.
     pub fn run_jit<const I: usize>(&mut self, target: u64) {
+        // Compiled code that trapped (a bug) left IN_CALL set: flushes since
+        // then were only deferred, so do them now.
+        unsafe {
+            if IN_CALL {
+                IN_CALL = false;
+                for c in [ARM9, ARM7] {
+                    if PENDING_FLUSH[c] {
+                        PENDING_FLUSH[c] = false;
+                        jit(c).flush();
+                    }
+                }
+            }
+        }
         let mut interp_next = false;
         let mut fallthrough = unsafe { FALLTHROUGH[I] };
         while self.sys.t[I] < target {
@@ -555,13 +568,15 @@ impl Nds {
                 let thumb = cpu.thumb();
                 let pc = cpu.next_pc();
                 let pipe = cpu.pipe;
-                let j = jit(I);
-                match j.lookup(pc, thumb) {
+                // Copied out: no borrow of the cache may live across the
+                // call, since stores from compiled code invalidate through it.
+                let found = jit(I).lookup(pc, thumb).copied();
+                match found {
                     Some(e) => {
                         if e.func == 0 {
-                            j.stats.negative += 1;
+                            jit(I).stats.negative += 1;
                         } else if e.op0 != pipe[0] || e.op1 != pipe[1] {
-                            j.stats.pipe_mismatch += 1;
+                            jit(I).stats.pipe_mismatch += 1;
                         } else {
                             let (func, block, owner) = (e.func, e.block, e.owner);
                             unsafe {
@@ -570,13 +585,13 @@ impl Nds {
                                 CUR = I;
                                 IN_CALL = true;
                             }
-                            j.stats.calls += 1;
+                            jit(I).stats.calls += 1;
                             let t0 = self.sys.t[I];
                             // Helpers mutate the machine through nds_mut().
                             crate::lend(self);
                             let r = arm_jit::call(func, block) as u32;
                             unsafe { IN_CALL = false };
-                            j.stats.cycles_jit += self.sys.t[I] - t0;
+                            jit(I).stats.cycles_jit += self.sys.t[I] - t0;
                             self.cpu::<I>().seq = r & 1 != 0;
                             let id = r >> 1;
                             if id == 0 {
@@ -584,7 +599,7 @@ impl Nds {
                                 self.refill::<I>();
                                 fallthrough = u32::MAX;
                             } else {
-                                let x = j.exit(owner, id);
+                                let x = jit(I).exit(owner, id);
                                 let isz = if thumb { 2 } else { 4 };
                                 self.cpu::<I>().r[15] = x.pc.wrapping_add(2 * isz);
                                 match x.pipe {
@@ -610,8 +625,8 @@ impl Nds {
                         }
                     }
                     None => {
-                        j.stats.miss += 1;
-                        if pc != fallthrough && j.heat(pc, thumb) {
+                        jit(I).stats.miss += 1;
+                        if pc != fallthrough && jit(I).heat(pc, thumb) {
                             let (cpu, sys) = if I == ARM9 { (&self.arm9, &mut self.sys) } else { (&self.arm7, &mut self.sys) };
                             let mut t = DsTarget::<I>::new(cpu, sys);
                             jit(I).compile(&mut t, pc, thumb, install);
