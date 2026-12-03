@@ -200,7 +200,11 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         // Caught in battle.
         let enc =
           run.encounters.find((e) => e.id === run.activeEncounterId) ??
-          [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000);
+          // A catch that lands after its own battle ended (and was called "got away"), but not one from a
+          // newer wild battle in progress.
+          (run.wildBattleArea
+            ? undefined
+            : [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000));
         // In a wild double battle either foe is the area's encounter, so catching the other one
         // counts. That includes when the first foe was a dupe and the one caught isn't.
         if (!enc) {

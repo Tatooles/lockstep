@@ -354,6 +354,31 @@ describe('nuzlocke engine', () => {
     expect(rattata?.violation).toMatch(/Extra catch/);
   });
 
+  it('flags catching the same species in a later battle after the first encounter got away', () => {
+    const { game, run, step } = harness();
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(PIDGEY, 3, 0x1357);
+    step();
+    step();
+    game.endBattle(); // ran away
+    step();
+    game.startWild(PIDGEY, 4, 0x2468);
+    step();
+    step();
+    game.addParty(PIDGEY, 4, 0x2468, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22' && e.kind === 'wild').map((e) => [e.level, e.outcome])).toEqual([
+      [3, 'failed'],
+      [4, 'caught'],
+    ]);
+    expect(Object.values(run.mons).find((m) => m.species === PIDGEY)?.violation).toMatch(/Extra catch/);
+    expect(run.timeline.some((t) => t.kind === 'miss')).toBe(true);
+  });
+
   it('defers wild battle start until enemy data is loaded', () => {
     const { game, run, step } = harness();
     step();
