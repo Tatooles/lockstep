@@ -121,9 +121,10 @@ pub trait Target {
     fn fetch_cost(&self, addr: u32, thumb: bool, seq: bool) -> u32;
     /// Upper bound on one fetch's cost anywhere.
     fn max_fetch(&self) -> u32;
-    /// Linear address of a [thumb][region] (2 x 16) u8 table of the cost of
-    /// refilling the pipeline at a computed branch target (two fetches), or a
-    /// constant cost via `reload_cost_const`.
+    /// Linear address of a [kind][region] (4 x 16) u8 table of instruction
+    /// fetch costs, for refilling the pipeline at a computed branch target:
+    /// kind 0 ARM nonsequential, 1 ARM sequential, 2 Thumb nonsequential,
+    /// 3 Thumb sequential. Region is address bits 24..27.
     fn reload_table(&self) -> u32;
     /// One internal cycle.
     fn idle_cost(&self) -> u32;
@@ -225,7 +226,8 @@ pub struct Stats {
     pub cycles_jit: u64,
     pub cycles_interp: u64,
     pub evicted: u64,
-    /// Times everything was dropped for exceeding max_live_bytes.
+    /// Times everything was dropped for exceeding max_live_bytes (or
+    /// MAX_RECORDS).
     pub flushes: u32,
 }
 
@@ -258,10 +260,17 @@ pub struct Jit {
     /// machine code; phones have little memory).
     live_bytes: u64,
     pub max_live_bytes: u64,
+    /// Called with the table slot of each function dropped, so the host can
+    /// clear it and the browser can free the module before the slot is reused.
+    pub release: Option<fn(slot: u32)>,
 }
 
 /// Default for Jit::max_live_bytes.
 pub const MAX_LIVE_BYTES: u64 = 16 << 20;
+/// Function records (live or invalidated) kept before compiling drops
+/// everything: code that keeps rewriting itself would otherwise pile up dead
+/// records and their exit tables.
+const MAX_RECORDS: usize = 16384;
 
 /// Compiles module bytes and installs function `f0` at a table slot
 /// (`slot` to reuse one, or 0 to append). Returns the slot, or 0 on failure.
@@ -292,6 +301,7 @@ impl Jit {
             last_pc: 0,
             failed_pcs: Vec::new(),
             live_bytes: 0,
+            release: None,
             max_live_bytes: MAX_LIVE_BYTES,
         }
     }
@@ -327,7 +337,7 @@ impl Jit {
     /// Translate the region at `pc` and install it. On failure (nothing
     /// translatable there), records the pc as interpret-only.
     pub fn compile<T: Target>(&mut self, t: &mut T, pc: u32, thumb: bool, install: CompileFn) {
-        if self.live_bytes > self.max_live_bytes {
+        if self.live_bytes > self.max_live_bytes || self.fns.len() >= MAX_RECORDS {
             self.flush();
             self.stats.flushes += 1;
         }
@@ -435,6 +445,9 @@ impl Jit {
         }
         if slot != 0 {
             self.free_slots.push(slot);
+            if let Some(f) = self.release {
+                f(slot);
+            }
         }
         for q in pages {
             if q == except_page || q as usize >= self.npages {
@@ -460,6 +473,9 @@ impl Jit {
         for rec in self.fns.drain(..) {
             if rec.alive && rec.slot != 0 {
                 self.free_slots.push(rec.slot);
+                if let Some(f) = self.release {
+                    f(rec.slot);
+                }
             }
         }
         for l in self.page_fns.iter_mut() {

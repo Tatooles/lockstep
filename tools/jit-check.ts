@@ -1,18 +1,19 @@
 // Lockstep check for the ARM-to-Wasm JIT: runs the same game on two GBA cores,
 // one interpreting and one with the JIT on, and compares the whole machine
 // (save state: CPU, RAM, I/O, timing) and the frame after every frame.
-//   node tools/jit-check.ts <rom> [state] [--frames N] [--keys] [--verify N] [--hot N] [--max-bytes N] [--bisect]
+//   node tools/jit-check.ts <rom> [state] [--frames N] [--keys] [--verify N] [--hot N] [--max-bytes N] [--hook ADDR] [--bisect]
 // --keys presses a fixed pseudo-random input sequence so menus and the
 // overworld get exercised. --verify N also checks the first N calls of each
 // compiled entry point against the interpreter, instruction by instruction
 // (cycle trace) and byte for byte (whole machine). --hot N compiles code after
 // N visits (default 24). --max-bytes N drops all compiled code past N module
-// bytes (default 16 MiB), to exercise that path. --bisect finds the region that first diverges.
+// bytes (default 16 MiB), to exercise that path. --hook ADDR (hex) stops both
+// cores there, as the trackers do, and compares the hits per frame. --bisect finds the region that first diverges.
 // Exits 1 at the first difference.
 
 import { readFileSync } from 'node:fs';
 import { gba } from './gba.ts';
-import type { Gba } from '../src/gba/gba.ts';
+import { RUN_HOOK, type Gba } from '../src/gba/gba.ts';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -25,6 +26,8 @@ const bisect = args.includes('--bisect');
 const verifyN = Number(flag('--verify') ?? 0);
 const hot = Number(flag('--hot') ?? 0);
 const maxBytes = Number(flag('--max-bytes') ?? 0);
+const hookArg = flag('--hook');
+const hook = hookArg === undefined ? undefined : parseInt(hookArg, 16);
 const quiet = { on: false };
 const pos = args.filter((a) => !a.startsWith('--'));
 const [romPath, statePath] = pos;
@@ -40,6 +43,7 @@ function setup(maxCompiles: number) {
     g.setTime(new Date(Date.UTC(2026, 0, 1)));
     g.audio = false;
     if (statePath) g.loadState(new Uint8Array(readFileSync(statePath)));
+    if (hook !== undefined) g.addHook(hook);
   }
   b.x.set_jit(1);
   b.x.jit_debug(0, maxCompiles);
@@ -164,6 +168,13 @@ function report(f: number) {
   }
 }
 
+/** Run one frame; the number of times it stopped at the hook. */
+function frameHits(g: Gba): number {
+  let hits = 0;
+  while (g.runFrame() === RUN_HOOK) hits++;
+  return hits;
+}
+
 /** First frame that differs, or -1. */
 function run(maxCompiles: number, n: number): number {
   setup(maxCompiles);
@@ -174,8 +185,12 @@ function run(maxCompiles: number, n: number): number {
     }
     a.setKeys(held);
     b.setKeys(held);
-    a.runFrame();
-    b.runFrame();
+    const ha = frameHits(a);
+    const hb = frameHits(b);
+    if (ha !== hb) {
+      console.log(`frame ${f}: hook hit ${ha} times interpreted, ${hb} with the JIT`);
+      return f;
+    }
     if (verifyN && b.x.jit_debug(3, 0)) {
       report(f);
       process.exit(1);

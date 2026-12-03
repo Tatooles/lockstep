@@ -25,15 +25,22 @@ pub static mut CTX: Ctx = Ctx { limit: 0, exit: 0 };
 static mut FALLTHROUGH: u32 = u32::MAX;
 /// Debugging (tests): consider every pc for compiling, sequential or not.
 pub static mut HEAT_ALL: bool = false;
-/// Pipeline refill cost by [thumb][region] after a computed branch.
-static mut RELOAD: [u8; 32] = [0; 32];
+/// Fetch costs by [kind][region] for refills after a computed branch (see
+/// Target::reload_table).
+static mut RELOAD: [u8; 64] = [0; 64];
 static mut JIT: *mut Jit = core::ptr::null_mut();
+/// Compiled code is running (a helper it called is on the stack).
+static mut IN_CALL: bool = false;
+/// flush() was called from inside compiled code: drop everything once it has
+/// returned and its exit has been resolved.
+static mut PENDING_FLUSH: bool = false;
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 extern "C" {
     /// Compile `len` bytes at `ptr` as a module and put its `f0` in our
     /// function table at `slot` (0: a new slot). Returns the slot, 0 on failure.
+    /// `len` 0 clears `slot` (its function was dropped).
     fn jit_install(ptr: *const u8, len: u32, slot: u32) -> u32;
 }
 
@@ -49,11 +56,17 @@ fn install(bytes: &[u8], slot: u32) -> u32 {
     }
 }
 
+fn release(slot: u32) {
+    install(&[], slot);
+}
+
 #[allow(static_mut_refs)]
 pub fn jit() -> &'static mut Jit {
     unsafe {
         if JIT.is_null() {
-            JIT = Box::into_raw(Box::new(Jit::new(CODE.as_mut_ptr(), LINES)));
+            let mut j = Jit::new(CODE.as_mut_ptr(), LINES);
+            j.release = Some(release);
+            JIT = Box::into_raw(Box::new(j));
         }
         &mut *JIT
     }
@@ -67,7 +80,15 @@ pub fn enabled() -> bool {
 /// was loaded, RAM was reset wholesale).
 pub fn flush() {
     unsafe {
-        if !JIT.is_null() {
+        if JIT.is_null() {
+            return;
+        }
+        if IN_CALL {
+            // A store from compiled code (WAITCNT): the running function's
+            // exit table is still needed. Leave at the next instruction.
+            PENDING_FLUSH = true;
+            CTX.exit = 1;
+        } else {
             (*JIT).flush();
         }
     }
@@ -287,11 +308,11 @@ impl Target for GbaTarget<'_> {
 #[allow(static_mut_refs)]
 fn update_reload(s: &Sys) {
     for thumb in 0..2 {
-        for r in 0..16u32 {
-            let a = r << 24;
-            let isz = if thumb == 1 { 2 } else { 4 };
-            let c = fetch_cost(s, a, thumb == 1, false) + fetch_cost(s, a + isz, thumb == 1, true);
-            unsafe { RELOAD[thumb * 16 + r as usize] = c.min(255) as u8 };
+        for seq in 0..2 {
+            for r in 0..16u32 {
+                let c = fetch_cost(s, r << 24, thumb == 1, seq == 1);
+                unsafe { RELOAD[(thumb * 2 + seq) * 16 + r as usize] = c.min(255) as u8 };
+            }
         }
     }
 }
@@ -423,6 +444,9 @@ impl Gba {
     pub fn run_jit(&mut self) -> bool {
         let mut interp_next = false;
         let mut fallthrough = unsafe { FALLTHROUGH };
+        // The hook pc we're resuming past: it doesn't stop us again until
+        // something has run (compiling, below, loops back here first).
+        let mut resumed = u32::MAX;
         while self.sys.now < self.sys.next_event {
             if self.sys.irq_line && !self.cpu.irq_disabled() {
                 self.cpu.irq(&mut self.sys);
@@ -431,7 +455,8 @@ impl Gba {
                 let pc = self.cpu.next_pc();
                 if self.hooks.resume {
                     self.hooks.resume = false;
-                } else if self.hooks.test(pc) {
+                    resumed = pc;
+                } else if pc != resumed && self.hooks.test(pc) {
                     self.hooks.hit = pc;
                     self.hooks.resume = true;
                     unsafe { FALLTHROUGH = fallthrough };
@@ -460,7 +485,12 @@ impl Gba {
                                 verify::before(self);
                             }
                             let t0 = self.sys.now;
+                            resumed = u32::MAX;
+                            unsafe { IN_CALL = true };
+                            // Helpers mutate the machine through gba_mut().
+                            crate::lend(self);
                             let r = arm_jit::call(func, block) as u32;
+                            unsafe { IN_CALL = false };
                             j.stats.cycles_jit += self.sys.now - t0;
                             verify::histo_call(pc | thumb as u32, (self.sys.now - t0) as u32);
                             self.cpu.seq = r & 1 != 0;
@@ -481,6 +511,10 @@ impl Gba {
                                 // Stopped inside a block: interpret to its end
                                 // without starting regions on the way.
                                 fallthrough = if x.mid || interp_next { x.pc } else { u32::MAX };
+                            }
+                            if unsafe { PENDING_FLUSH } {
+                                unsafe { PENDING_FLUSH = false };
+                                jit().flush();
                             }
                             if check {
                                 verify::after(self, pc | thumb as u32, block);
@@ -511,6 +545,7 @@ impl Gba {
             let pc = self.cpu.next_pc();
             fallthrough = if pc == fallthrough { pc.wrapping_add(if thumb { 2 } else { 4 }) } else { u32::MAX };
             let t0 = self.sys.now;
+            resumed = u32::MAX;
             self.cpu.step(&mut self.sys);
             jit().stats.cycles_interp += self.sys.now - t0;
             if self.sys.halted {
@@ -661,6 +696,7 @@ pub mod verify {
     }
 
     /// Compiled calls: count under pc | 0x4000_0000, cycles under pc | 0x2000_0000.
+    #[allow(static_mut_refs)]
     pub fn histo_call(pc: u32, cycles: u32) {
         unsafe {
             if let Some(h) = HISTO.as_mut() {

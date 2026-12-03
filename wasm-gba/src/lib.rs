@@ -28,6 +28,15 @@ pub(crate) fn gba_mut() -> &'static mut Gba {
     gba()
 }
 
+/// Points the helpers' `gba_mut()` at `g` (always the same machine). Called
+/// right before compiled code runs, so the pointer the helpers use is derived
+/// from the caller's `&mut` and the compiler can't assume the call leaves
+/// the machine untouched.
+#[inline(always)]
+pub(crate) fn lend(g: &mut Gba) {
+    unsafe { GBA = g as *mut Gba };
+}
+
 /// Run hot code through the ARM-to-Wasm JIT (1) or only the interpreter (0).
 #[no_mangle]
 pub extern "C" fn set_jit(on: u32) {

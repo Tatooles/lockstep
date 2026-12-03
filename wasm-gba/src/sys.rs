@@ -323,6 +323,7 @@ impl Sys {
 
     pub fn write_waitcnt(&mut self, v: u16) {
         self.io[0x204 >> 1] = v & 0x5FFF;
+        let old = (self.wait16, self.wait32, self.prefetch);
         const N: [u32; 4] = [4, 3, 2, 8];
         let sram = 1 + N[(v & 3) as usize];
         let ws = [
@@ -351,8 +352,12 @@ impl Sys {
             self.wait32[seq][15] = sram;
         }
         self.prefetch = v & 0x4000 != 0;
-        // Compiled code has fetch costs baked in.
-        crate::jit::retime(self);
+        // Compiled code has fetch costs baked in. Games rewrite WAITCNT often
+        // with the same value (Pokémon's flash code does it per sector), so
+        // only a real change drops it.
+        if (self.wait16, self.wait32, self.prefetch) != old {
+            crate::jit::retime(self);
+        }
     }
 
     // ---- ROM ----

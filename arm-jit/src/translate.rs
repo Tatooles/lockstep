@@ -13,16 +13,18 @@
 //   charges them (fetch, then its accesses and internal cycles), and the
 //   counter is written back before any call into the core, so peripherals see
 //   the same time.
-// - A block only starts if, even at worst-case cost, every instruction in it
-//   would start before the budget runs out; otherwise the function returns
-//   and the interpreter runs those instructions one by one.
+// - Each block checks on entry whether it could reach the budget limit. If
+//   so ("careful mode"), instructions check the limit before they start and
+//   the function returns before any that might start past it; the
+//   interpreter runs from there, so events land on the same cycle.
 // - Interrupts, halts, budget changes and code writes can only happen inside
 //   calls into the core (IO and the like); after any such call the function
 //   leaves at the next instruction boundary if the core asked it to, or if
 //   the remaining worst case no longer fits.
-// - Instructions this file doesn't translate (SWI, MRS/MSR, coprocessor,
-//   SWP, user-bank transfers, odd PC writes...) end the block; the
-//   interpreter runs them.
+// - MRS/MSR call the core's own helper (psr), so mode switches and banked
+//   registers are the interpreter's code. Instructions this file doesn't
+//   translate (SWI, coprocessor, SWP, user-bank transfers, MSR that flips T,
+//   odd PC writes...) end the block; the interpreter runs them.
 
 use crate::wasm::{Func, FuncType, Label, Module, I32, I64, VOID};
 use crate::*;
@@ -775,7 +777,7 @@ impl Translator {
                     stops.insert(pc);
                     break;
                 }
-                if pc != entry && t.stop_before(pc) {
+                if t.stop_before(pc) {
                     stops.insert(pc);
                     break;
                 }
@@ -1123,18 +1125,27 @@ impl Translator {
         self.leave_dynamic();
     }
 
-    /// t += reload cost at the address in local `tl` (two fetches).
+    /// t += reload cost at the address in local `tl`: a nonsequential fetch
+    /// there and a sequential one at the next instruction (which may be in
+    /// another region).
     fn emit_reload(&mut self, tl: u32, thumb: bool) {
         let tt = self.l.t;
+        let (isz, base) = if thumb { (2, 32) } else { (4, 0) };
         self.f.get(tt);
-        self.f.get(tl);
-        self.f.i32_const(24);
-        self.f.i32_shr_u();
-        self.f.i32_const(15);
-        self.f.i32_and();
-        self.f.i32_load8_u(self.reload_table + if thumb { 16 } else { 0 });
-        self.f.i64_extend_i32_u();
-        self.f.i64_add();
+        for (off, kind) in [(0, 0u32), (isz, 16)] {
+            self.f.get(tl);
+            if off != 0 {
+                self.f.i32_const(off);
+                self.f.i32_add();
+            }
+            self.f.i32_const(24);
+            self.f.i32_shr_u();
+            self.f.i32_const(15);
+            self.f.i32_and();
+            self.f.i32_load8_u(self.reload_table + base + kind);
+            self.f.i64_extend_i32_u();
+            self.f.i64_add();
+        }
         self.f.set(tt);
     }
 
@@ -2169,6 +2180,13 @@ impl Translator {
             Term::JumpX { .. } => false,
         };
         if falls {
+            // Leaving sequentially: the interpreter prefetched these two
+            // opcodes before the last instruction ran, so a store that just
+            // overwrote them doesn't change what runs next.
+            let fall_pipe = match (t.code(next, self.thumb), t.code(next.wrapping_add(isz), self.thumb)) {
+                (Some(a), Some(b)) => Some((a, b)),
+                _ => None,
+            };
             if self.slow {
                 // The last instruction called into the core; honour its request
                 // before going on.
@@ -2177,12 +2195,12 @@ impl Translator {
                 self.flush();
                 self.f.get(self.l.x);
                 self.f.if_();
-                self.exit_at(nx, s, RET_OK, None, false);
+                self.exit_at(nx, s, RET_OK, fall_pipe, false);
                 self.f.end();
             }
             if stop || self.block_of(next).is_none() {
                 let s = self.seq;
-                self.exit_at(next, s, RET_OK, None, false);
+                self.exit_at(next, s, RET_OK, fall_pipe, false);
             } else {
                 self.flush();
                 let j = self.block_of(next).unwrap();

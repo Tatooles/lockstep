@@ -14,9 +14,13 @@ export interface Mem {
   bytes(a: number, len: number): Uint8Array;
 }
 
-/** A Mem over the core's EWRAM (0x02…) and IWRAM (0x03…) arrays. */
-export function workRam(ewram: Uint8Array, iwram: Uint8Array): Mem {
-  const at = (a: number): [Uint8Array, number] => (a >>> 24 === 3 ? [iwram, a & 0x7fff] : [ewram, a & 0x3ffff]);
+/**
+ * A Mem over the core's EWRAM (0x02…) and IWRAM (0x03…). The arrays are looked
+ * up on every read: they're views of Wasm memory, which the JIT can grow
+ * (detaching old views).
+ */
+export function workRam(ram: { readonly ewram: Uint8Array; readonly iwram: Uint8Array }): Mem {
+  const at = (a: number): [Uint8Array, number] => (a >>> 24 === 3 ? [ram.iwram, a & 0x7fff] : [ram.ewram, a & 0x3ffff]);
   return {
     u8(a) {
       const [m, o] = at(a);

@@ -29,7 +29,7 @@ for (const p of (opt('--poke') ?? '').split(',').filter(Boolean)) {
   const [a, v] = p.split('=').map((x) => Number(x));
   g.x.poke8(a, v);
 }
-const mem = workRam(g.ewram, g.iwram);
+const mem = workRam(g);
 const reader = new Gen3Reader(data);
 const potions = opt('--potions');
 if (potions) {

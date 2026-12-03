@@ -33,6 +33,11 @@ export function jitHost(): JitHost {
     },
     install(ptr, len, slot) {
       if (!x || !env) return 0;
+      if (len === 0) {
+        // The core dropped this slot's function: let the browser free it.
+        x.__indirect_function_table.set(slot, null);
+        return slot;
+      }
       const t0 = performance.now();
       try {
         const bytes = new Uint8Array(x.memory.buffer, ptr, len).slice();

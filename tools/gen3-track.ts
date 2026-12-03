@@ -30,7 +30,7 @@ for (const p of (opt('--poke') ?? '').split(',').filter(Boolean)) {
   const [a, v] = p.split('=').map((x) => Number(x));
   g.x.poke8(a, v);
 }
-const mem = workRam(g.ewram, g.iwram);
+const mem = workRam(g);
 const balls = opt('--balls');
 if (balls) {
   // First Poké Ball pocket slot; quantities are XORed with the save's key on E and FR/LG.
