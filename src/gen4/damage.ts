@@ -181,7 +181,7 @@ export function calcDamage4(move: Move4, att: Battler4, def: Battler4): DamageRe
   }
   if (OHKO.has(n)) {
     if (eff === 0) return immune(0);
-    if (norm(def.ability) === 'sturdy') return immune(eff, 'Sturdy blocks one-hit KOs');
+    if (norm(def.ability) === 'sturdy' && norm(att.ability) !== 'moldbreaker') return immune(eff, 'Sturdy blocks one-hit KOs');
     if (att.level < def.level) return immune(eff, 'Fails against a higher level');
     return { ...NO_DAMAGE, kind: 'ohko', min: def.hp, max: def.hp, effectiveness: eff };
   }
@@ -189,7 +189,8 @@ export function calcDamage4(move: Move4, att: Battler4, def: Battler4): DamageRe
   if (eff === 0) return immune(0);
 
   const aAb = norm(att.ability);
-  const dAb = norm(def.ability);
+  // Mold Breaker ignores the target's ability (Thick Fat, Heatproof, Marvel Scale, Filter, ...).
+  const dAb = aAb === 'moldbreaker' ? '' : norm(def.ability);
   const aItem = norm(att.item);
   const physical = move.category === 0;
 

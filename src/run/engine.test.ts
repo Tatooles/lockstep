@@ -107,7 +107,7 @@ const data: Gen1Data = Object.assign(Object.create(Gen1Data.prototype) as Gen1Da
 function harness() {
   const game = new FakeGame();
   const reader = new Gen1Reader(S);
-  const differ = new EventDiffer({ wildStartDelay: 1 });
+  let differ = new EventDiffer({ wildStartDelay: 1 });
   const run = newRun({ name: 'Test', romKey: 'k', version: 'red' });
   const notices: Notice[] = [];
   const step = (patch?: (snap: ReturnType<Gen1Reader['read']>) => void) => {
@@ -117,7 +117,11 @@ function harness() {
     syncMons(run, snap, data);
     return snap;
   };
-  return { game, run, notices, step };
+  // Closing and reopening the game: the run is kept, the event differ starts over.
+  const restart = () => {
+    differ = new EventDiffer({ wildStartDelay: 1 });
+  };
+  return { game, run, notices, step, restart };
 }
 
 describe('nuzlocke engine', () => {
@@ -288,6 +292,28 @@ describe('nuzlocke engine', () => {
       [PIDGEY, 3, 'caught'],
     ]);
     expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+  });
+
+  it('counts a catch that lands after the game was closed and reopened mid-battle', () => {
+    const { game, run, notices, step, restart } = harness();
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(PIDGEY, 3, 0x1357);
+    step();
+    step();
+    expect(run.encounters.at(-1)).toMatchObject({ species: PIDGEY, outcome: 'pending' });
+    // Closed on the nickname screen; reopened after the battle, then the catch joins the party.
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, level: 3, outcome: 'caught' }]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+    expect(notices.some((n) => n.title.includes('Caught Pidgey'))).toBe(true);
   });
 
   it('defers wild battle start until enemy data is loaded', () => {

@@ -89,6 +89,17 @@ describe('Gen 4 damage', () => {
     expect(boom.max).toBeGreaterThan(plain.max * 1.8);
   });
 
+  it('lets Mold Breaker ignore Heatproof', () => {
+    const FIRE = 10;
+    const flamethrower = move('Flamethrower', FIRE, 95, 1);
+    const bronzor = mon({ ability: 'Heatproof' });
+    const halved = calcDamage4(flamethrower, mon({ ability: 'Rock Head' }), bronzor);
+    const full = calcDamage4(flamethrower, mon({ ability: 'Mold Breaker' }), bronzor);
+    const noAbility = calcDamage4(flamethrower, mon({ ability: 'Mold Breaker' }), mon({}));
+    expect(halved.max).toBeLessThan(full.max);
+    expect(full).toEqual(noAbility);
+  });
+
   it('gives fixed damage for Seismic Toss', () => {
     const r = calcDamage4(move('Seismic Toss', 1, 0, 0), totodile, hoothoot);
     expect([r.kind, r.min, r.max]).toEqual(['fixed', 5, 5]);

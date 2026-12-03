@@ -185,7 +185,12 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
       const m = ev.mon;
       if (run.mons[m.key]) break;
       const area = data.areaOf(ev.mapId, run.rules);
-      if (ev.duringBattle) {
+      // A catch can land after the battle's context is lost (closing the game on the nickname
+      // screen and resuming). A pending wild encounter here that it matches is still this catch.
+      const active = run.encounters.find((e) => e.id === run.activeEncounterId);
+      const resumed = !ev.foreign && active?.kind === 'wild' && active.outcome === 'pending' && active.area === area &&
+        (active.species === m.species || !!active.double);
+      if (ev.duringBattle || resumed) {
         // Caught in battle.
         let enc =
           run.encounters.find((e) => e.id === run.activeEncounterId) ??
