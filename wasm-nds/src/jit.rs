@@ -42,7 +42,7 @@ static mut PENDING_FLUSH: [bool; 2] = [false; 2];
 /// block compiled code stopped in.
 static mut FALLTHROUGH: [u32; 2] = [u32::MAX; 2];
 /// Refill costs by [kind][region] (Target::reload_table), per CPU.
-static mut RELOAD: [[u8; 64]; 2] = [[0; 64]; 2];
+static mut RELOAD: [[u8; 1024]; 2] = [[0; 1024]; 2];
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -351,8 +351,8 @@ impl<const I: usize> Target for DsTarget<'_, I> {
 #[allow(static_mut_refs)]
 fn update_reload(cpu: usize) {
     for kind in 0..4 {
-        for r in 0..16u32 {
-            unsafe { RELOAD[cpu][kind * 16 + r as usize] = fetch_cost(cpu, r << 24) as u8 };
+        for r in 0..256u32 {
+            unsafe { RELOAD[cpu][kind * 256 + r as usize] = fetch_cost(cpu, r << 24) as u8 };
         }
     }
 }
