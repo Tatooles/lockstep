@@ -82,6 +82,10 @@ pub extern "C" fn set_jit(on: u32) {
 /// compiled and interpreted, 14 cache entries evicted, 15 size flushes.
 #[no_mangle]
 pub extern "C" fn jit_stat(cpu: u32, i: u32) -> f64 {
+    // Reading stats mustn't allocate a JIT that was never turned on.
+    if !jit::exists(cpu as usize & 1) {
+        return 0.0;
+    }
     let j = jit::jit(cpu as usize & 1);
     let s = j.stats;
     (match i {

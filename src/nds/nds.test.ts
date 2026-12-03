@@ -22,7 +22,7 @@ function spinRom(): Uint8Array {
 }
 
 describe('Nds', () => {
-  it('keeps its memory views current when the JIT is turned on', () => {
+  it('keeps its memory views current when Wasm memory grows', () => {
     const module = new WebAssembly.Module(readFileSync(join(import.meta.dirname, 'lockstep_nds.wasm')));
     const nds = Nds.createSync(module, spinRom());
     nds.audio = false;
@@ -37,5 +37,10 @@ describe('Nds', () => {
     expect(nds.save.every((b) => b === 0x5a)).toBe(true);
     nds.runFrame();
     expect(nds.save.buffer).toBe(nds.x.memory.buffer);
+    // However memory grows (loading a state flushes compiled code, which
+    // can allocate), the views follow it.
+    (nds.x.memory as WebAssembly.Memory).grow(1);
+    expect(nds.top.buffer).toBe(nds.x.memory.buffer);
+    expect(nds.save.every((b) => b === 0x5a)).toBe(true);
   });
 });

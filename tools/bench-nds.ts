@@ -14,7 +14,7 @@ import { jitHost } from '../src/jit/install.ts';
 const args = process.argv.slice(2);
 const romPath = args[0];
 if (!romPath) {
-  console.error('usage: node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory]');
+  console.error('usage: node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory] [--jit] [--load state]');
   process.exit(1);
 }
 const frames = Number(args.find((a, i) => i > 0 && /^\d+$/.test(a)) ?? 3000);

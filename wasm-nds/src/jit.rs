@@ -82,6 +82,11 @@ pub fn jit(cpu: usize) -> &'static mut Jit {
     }
 }
 
+/// This CPU's JIT exists (it has been turned on at some point).
+pub fn exists(cpu: usize) -> bool {
+    unsafe { !JIT[cpu].is_null() }
+}
+
 pub fn enabled(cpu: usize) -> bool {
     unsafe { !JIT[cpu].is_null() && (*JIT[cpu]).enabled }
 }
@@ -97,6 +102,8 @@ pub fn flush(cpu: usize) {
             CTX.exit = 1;
         } else {
             (*JIT[cpu]).flush();
+            // A state load or power-on: the old pc means nothing now.
+            FALLTHROUGH[cpu] = u32::MAX;
         }
     }
 }
@@ -343,8 +350,13 @@ impl<const I: usize> Target for DsTarget<'_, I> {
             // The interpreter's check reads through the data bus, which sees
             // DTCM where it overlays code; DTCM stores don't drop compiled
             // code, so there "pure" (check at run time) is the safe answer.
+            // The same goes for ITCM sized past 32 MB: fetches (and the
+            // code-line map) see main RAM there, data reads see ITCM.
             let c = &self.sys.cp15;
-            if (start..end).step_by(2).any(|a| a & c.dtcm_mask == c.dtcm_base) {
+            if (start..end)
+                .step_by(2)
+                .any(|a| a & c.dtcm_mask == c.dtcm_base || (a < c.itcm_size && a >> 24 == 2))
+            {
                 return true;
             }
             Cpu::loop_is_pure(&mut Bus9(self.sys), start, end)
