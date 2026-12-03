@@ -58,7 +58,8 @@ export function NewRunModal({ session, onClose }: { session: PlaySession; onClos
         <Row k="giftsCount" label="Gifts use the area" hint="Gift Pokémon count as that area's encounter." />
         <Row k="waitForBalls" label="Wait for Poké Balls" hint="Wild battles only count once you've had Poké Balls." />
         <Row k="levelCaps" label="Level caps" hint="Warn when you're above the next leader's strongest Pokémon." />
-        <Row k="forceSetMode" label="Force Set battle style" hint="No free switch after knocking out a foe." />
+        {/* Not enforced in DS games yet. */}
+        {session.system !== 'nds' && <Row k="forceSetMode" label="Force Set battle style" hint="No free switch after knocking out a foe." />}
         <Row k="noBattleItems" label="No items in battle" hint="Flag healing items used mid-battle. Poké Balls are fine." />
         <Row k="noSaveStates" label="No save states" hint="Hardcore: in-game saves only." />
         <div className="btn-row" style={{ justifyContent: 'flex-end', marginTop: 18 }}>

@@ -108,8 +108,11 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
     }
 
     case 'battle-start': {
+      run.doubleDupeId = null;
+      run.wildBattleArea = null;
       if (ev.kind !== 'wild' || data.scriptedBattle(ev.battleType)) break;
       run.activeEncounterId = null;
+      run.wildBattleArea = data.areaOf(ev.mapId, run.rules);
       if (ev.enemy.ghost) {
         notices.push({ tone: 'info', title: 'Unidentified ghost', body: "Doesn't count as an encounter." });
         break;
@@ -133,10 +136,12 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         outcome: 'pending',
         at: now,
         playSeconds: snap.playSeconds,
+        ...(snap.field?.double ? { double: true } : {}),
       };
       if (run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family)) {
         enc.outcome = 'dupe';
         run.encounters.push(enc);
+        if (enc.double) run.doubleDupeId = enc.id;
         tl('dupe', `${area}: ${name(enc.species)} is a dupe — next encounter counts`, enc.species);
         notices.push({ tone: 'info', title: `Dupe: ${name(enc.species)}`, body: `${area} is still open.`, species: enc.species });
         break;
@@ -174,20 +179,49 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         notices.push({ tone: 'bad', title: `${name(enc.species)} got away`, body: `${enc.area} is used up.`, species: enc.species });
       }
       run.activeEncounterId = null;
+      run.doubleDupeId = null;
+      run.wildBattleArea = null;
       break;
     }
+
+    case 'map':
+      // Naming a catch happens where it was caught, so a move means that battle is long over.
+      run.wildBattleArea = null;
+      break;
 
     case 'acquired': {
       const m = ev.mon;
       if (run.mons[m.key]) break;
       const area = data.areaOf(ev.mapId, run.rules);
-      if (ev.duringBattle) {
+      // A catch can land after the battle's context is lost (closing the game on the nickname
+      // screen and resuming). The run still knows a wild battle here hadn't ended.
+      const resumed = !ev.foreign && run.wildBattleArea === area;
+      if (ev.duringBattle || resumed) {
         // Caught in battle.
-        const enc =
+        let enc =
           run.encounters.find((e) => e.id === run.activeEncounterId) ??
-          [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000);
-        if (enc && enc.species === m.species && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
+          // A catch that lands after its own battle ended (and was called "got away"), but not one from a
+          // newer wild battle in progress.
+          (run.wildBattleArea
+            ? undefined
+            : [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000));
+        // In a wild double battle either foe is the area's encounter, so catching the other one
+        // counts. That includes when the first foe was a dupe and the one caught isn't.
+        if (!enc) {
+          // Only this battle's dupe (battle-end clears it, after a catch in the same sample).
+          const dupe = run.doubleDupeId ? run.encounters.find((e) => e.id === run.doubleDupeId) : undefined;
+          const family = data.family(m.species);
+          const isDupe = run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family);
+          if (dupe && !isDupe && !usedAreas(run).has(area)) {
+            enc = { ...dupe, id: eid(), outcome: 'pending' };
+            run.encounters.push(enc);
+          }
+        }
+        const otherFoe = !!enc && enc.outcome === 'pending' && enc.kind === 'wild' && !!enc.double;
+        if (enc && (enc.species === m.species || otherFoe) && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
           if (enc.outcome === 'failed') run.timeline.pop();
+          enc.species = m.species;
+          enc.level = m.level;
           enc.outcome = 'caught';
           enc.monKey = m.key;
           trackMon(run, m, enc.area, ev.mapId, 'caught', now);
@@ -204,6 +238,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
           notices.push({ tone: 'warn', title: 'Rule check: extra catch', body: `${area} was already used.`, species: m.species });
         }
         run.activeEncounterId = null;
+        run.wildBattleArea = null;
         break;
       }
       if (ev.foreign) {

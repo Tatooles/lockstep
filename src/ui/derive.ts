@@ -77,6 +77,6 @@ export function fmtPlay(sec: number): string {
 
 /** 'firered' → 'FireRed', 'red' → 'Red'. */
 export function versionLabel(version: string): string {
-  const special: Record<string, string> = { firered: 'FireRed', leafgreen: 'LeafGreen' };
+  const special: Record<string, string> = { firered: 'FireRed', leafgreen: 'LeafGreen', heartgold: 'HeartGold', soulsilver: 'SoulSilver' };
   return special[version] ?? version[0].toUpperCase() + version.slice(1);
 }

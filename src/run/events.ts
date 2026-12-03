@@ -289,7 +289,8 @@ export class EventDiffer {
 
     // Badges
     const gained = snap.badges & ~prev.badges;
-    for (let i = 0; i < 8; i++) if (gained & (1 << i)) ev.push({ type: 'badge', index: i });
+    // HeartGold/SoulSilver put Kanto's badges in bits 8–15.
+    for (let i = 0; i < 16; i++) if (gained & (1 << i)) ev.push({ type: 'badge', index: i });
 
     ev.push(...endEvents);
     return ev;

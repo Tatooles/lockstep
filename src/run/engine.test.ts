@@ -107,16 +107,21 @@ const data: Gen1Data = Object.assign(Object.create(Gen1Data.prototype) as Gen1Da
 function harness() {
   const game = new FakeGame();
   const reader = new Gen1Reader(S);
-  const differ = new EventDiffer({ wildStartDelay: 1 });
+  let differ = new EventDiffer({ wildStartDelay: 1 });
   const run = newRun({ name: 'Test', romKey: 'k', version: 'red' });
   const notices: Notice[] = [];
-  const step = () => {
+  const step = (patch?: (snap: ReturnType<Gen1Reader['read']>) => void) => {
     const snap = reader.read(game);
+    patch?.(snap);
     for (const ev of differ.update(snap)) notices.push(...applyEvent(run, ev, { data, snap }));
     syncMons(run, snap, data);
     return snap;
   };
-  return { game, run, notices, step };
+  // Closing and reopening the game: the run is kept, the event differ starts over.
+  const restart = () => {
+    differ = new EventDiffer({ wildStartDelay: 1 });
+  };
+  return { game, run, notices, step, restart };
 }
 
 describe('nuzlocke engine', () => {
@@ -237,6 +242,141 @@ describe('nuzlocke engine', () => {
     expect(run.encounters.at(-1)).toMatchObject({ area: 'Route 22', species: RATTATA, outcome: 'caught' });
     expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
     expect(run.timeline.some((t) => t.kind === 'miss')).toBe(false);
+  });
+
+  it('counts catching the other foe of a wild double battle as the encounter', () => {
+    const { game, run, notices, step } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(RATTATA, 2, 0x2468);
+    step(double);
+    step(double);
+    // The first foe is knocked out; the second is caught.
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    // The catch shows up once the battle is over, when the snapshot no longer says "double".
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    game.endBattle();
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, level: 3, outcome: 'caught' }]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+    expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
+  });
+
+  it('counts catching the other foe of a wild double battle when the first was a dupe', () => {
+    const { game, run, step } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(BULBASAUR, 2, 0x2468); // a dupe of the starter
+    step(double);
+    step(double);
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    game.endBattle();
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.level, e.outcome])).toEqual([
+      [BULBASAUR, 2, 'dupe'],
+      [PIDGEY, 3, 'caught'],
+    ]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+  });
+
+  it('counts a catch that lands after the game was closed and reopened mid-battle', () => {
+    const { game, run, notices, step, restart } = harness();
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(PIDGEY, 3, 0x1357);
+    step();
+    step();
+    expect(run.encounters.at(-1)).toMatchObject({ species: PIDGEY, outcome: 'pending' });
+    // Closed on the nickname screen; reopened after the battle, then the catch joins the party.
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, level: 3, outcome: 'caught' }]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+    expect(notices.some((n) => n.title.includes('Caught Pidgey'))).toBe(true);
+  });
+
+  it('after a restart, counts the other foe of a dupe double and flags an extra catch', () => {
+    const { game, run, step, restart } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(BULBASAUR, 2, 0x2468); // a dupe of the starter
+    step(double);
+    step(double);
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.outcome])).toEqual([
+      [BULBASAUR, 'dupe'],
+      [PIDGEY, 'caught'],
+    ]);
+    // Route 22 is now used: another catch there, named after a restart, is an extra catch, not a gift.
+    game.startWild(RATTATA, 2, 0x1111);
+    step();
+    step();
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(RATTATA, 2, 0x1111, 'RATTATA');
+    step();
+    const rattata = Object.values(run.mons).find((m) => m.species === RATTATA);
+    expect(rattata?.origin).toBe('caught');
+    expect(rattata?.violation).toMatch(/Extra catch/);
+  });
+
+  it('flags catching the same species in a later battle after the first encounter got away', () => {
+    const { game, run, step } = harness();
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(PIDGEY, 3, 0x1357);
+    step();
+    step();
+    game.endBattle(); // ran away
+    step();
+    game.startWild(PIDGEY, 4, 0x2468);
+    step();
+    step();
+    game.addParty(PIDGEY, 4, 0x2468, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22' && e.kind === 'wild').map((e) => [e.level, e.outcome])).toEqual([
+      [3, 'failed'],
+      [4, 'caught'],
+    ]);
+    expect(Object.values(run.mons).find((m) => m.species === PIDGEY)?.violation).toMatch(/Extra catch/);
+    expect(run.timeline.some((t) => t.kind === 'miss')).toBe(true);
   });
 
   it('defers wild battle start until enemy data is loaded', () => {
