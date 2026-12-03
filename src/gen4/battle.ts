@@ -90,7 +90,7 @@ export function gen4Battle(data: Gen4Data, snap: Snapshot): BattleInfo | null {
         'Ranges count stat changes, the physical/special split, common abilities and held items; not weather, Reflect or Light Screen. ' +
         (myStages ? `${myName}: ${myStages}. ` : '') +
         (mySpeed > foeSpeed ? `${myName} is faster.` : mySpeed < foeSpeed ? `${foeName} is faster.` : 'Speed tie.') +
-        (snap.field?.double ? ' Double battle: only the first foe is shown.' : ''),
+        (snap.field?.double ? ' Double battle: one foe is shown at a time.' : ''),
     };
   }
 

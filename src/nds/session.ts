@@ -22,6 +22,8 @@ export interface NdsTracking {
   read(main: Uint8Array): Snapshot;
   /** Keep the repel counter topped up (Endless Repel); returns false if unsupported. */
   repel?(main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean): void;
+  /** Forget anything carried between reads (after a reset or a state load). */
+  reset?(): void;
 }
 
 /** Plugged in by the Gen 4/5 modules (kept out of this file so they load only for DS). */
@@ -474,6 +476,7 @@ export class NdsSession {
   reset(): void {
     this.nds.reset();
     this.nds.setTime(new Date());
+    this.tracking?.reset?.();
     this.tracker.resync();
     this.clearAudio();
     this.present();
@@ -524,6 +527,7 @@ export class NdsSession {
     }
     this.updateSaved();
     this.nds.setTime(new Date());
+    this.tracking?.reset?.();
     this.tracker.resync();
     this.clearAudio();
     this.present();

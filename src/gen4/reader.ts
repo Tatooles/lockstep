@@ -69,11 +69,12 @@ export function hasLayout(family: Gen4Family): boolean {
 
 const MON = 136;
 /**
- * Most reads (one per 4 frames, so about a minute) to wait after a battle for its
- * results to reach the save. They land once you've named a catch, so this only
- * bounds a copy-back that somehow put back identical values.
+ * Longest real time (ms) to wait after a battle for its results to reach the save.
+ * They land once you've named a catch, however long that takes, so this only bounds
+ * a copy-back that somehow put back identical values. Real time, so fast-forward
+ * doesn't shorten it.
  */
-const SETTLE_READS = 900;
+const SETTLE_MS = 5 * 60 * 1000;
 const PARTY_MON = 236;
 const BOXES = 18;
 const BOX_SIZE = 30;
@@ -113,7 +114,12 @@ export class Gen4Reader {
    * Set while a battle has changed your party or bag: the save as it stood, so
    * that after the battle we wait for the results (and any catch) to land.
    */
-  private pending: { save: string; mapId: number; reads: number } | null = null;
+  private pending: { save: string; mapId: number; playSeconds: number; since: number } | null = null;
+
+  /** Forget battle state (after a reset or a state load). */
+  reset(): void {
+    this.pending = null;
+  }
   private ram: Uint8Array = new Uint8Array(0);
 
   constructor(data: Gen4Data) {
@@ -344,8 +350,10 @@ export class Gen4Reader {
 
     const double = !!(battleType & BATTLE_TYPE.DOUBLES);
     const mons = ctx + L.ctxMons;
-    const mine = this.battleMonAt(mons);
-    // Battlers 1 and 3 are the foes. In a double battle, once the first is down, follow the other.
+    // Battlers 0 and 2 are yours, 1 and 3 the foes. In a double battle, once the first of a side is down, follow the other.
+    const myLeft = this.battleMonAt(mons);
+    const myRight = double ? this.battleMonAt(mons + 2 * BM) : null;
+    const mine = myRight && myLeft.hp === 0 && myRight.species > 0 && myRight.species < SPECIES_COUNT && myRight.hp > 0 ? myRight : myLeft;
     const left = this.battleMonAt(mons + BM);
     const right = double ? this.battleMonAt(mons + 3 * BM) : null;
     const foe = right && left.hp === 0 && right.species > 0 && right.species < SPECIES_COUNT && right.hp > 0 ? right : left;
@@ -377,11 +385,13 @@ export class Gen4Reader {
     }
     // Your party as the battle has it (HP, status, levels and catches update live). Not in
     // scripted battles, where the Pokémon on your side may not be yours.
-    const copy = this.data.scriptedBattle(battleType) ? saveParty : this.partyAt(parties[0]);
+    const scripted = this.data.scriptedBattle(battleType);
+    const copy = scripted ? saveParty : this.partyAt(parties[0]);
     if (!copy) return 'bad';
     const party = copy;
-    // The battle's own bag (items used and balls thrown come off it as it runs).
-    const bagPtr = this.u32(sys + L.sysBag);
+    // The battle's own bag (items used and balls thrown come off it as it runs). Scripted
+    // battles (the catching tutorial's bag of Poké Balls) lend you one that isn't yours.
+    const bagPtr = scripted ? 0 : this.u32(sys + L.sysBag);
     const slot = party.findIndex((m) => m.dvs === mine.pid);
     const onField = slot >= 0 && mine.species === party[slot].species;
     return {
@@ -426,11 +436,15 @@ export class Gen4Reader {
     const L = this.L;
     const ptr = this.u32(L.base);
     const general = ptr + L.general;
-    if (!this.ok(ptr) || !this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride))) return empty;
     const tr = general + L.trainer;
-    const playerName = decodeName(this.bytes(tr, 16), 0, 8);
-    const count = this.u32(general + L.party - 4);
-    if (!playerName || count > 6 || this.u32(general + L.party - 8) !== 6) return empty;
+    const saveOk = this.ok(ptr) && this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride));
+    const playerName = saveOk ? decodeName(this.bytes(tr, 16), 0, 8) : '';
+    const count = saveOk ? this.u32(general + L.party - 4) : 0;
+    if (!playerName || count > 6 || this.u32(general + L.party - 8) !== 6) {
+      // No save in RAM (title screen, a reset): whatever battle we were waiting on is gone.
+      this.pending = null;
+      return empty;
+    }
 
     const party: MonData[] = [];
     for (let i = 0; i < count; i++) {
@@ -445,6 +459,7 @@ export class Gen4Reader {
     // EXP and PP too, so a battle that was won or used moves shows even after a heal.
     const sig = (ms: MonData[], bag: Record<number, number>) => JSON.stringify([ms.map((m) => [m.key, m.hp, m.status, m.level, m.exp, m.pp]), bag]);
     const mapId = this.u32(general + L.location);
+    const playSeconds = this.u16(tr + 0x22) * 3600 + this.u8(tr + 0x24) * 60 + this.u8(tr + 0x25);
     const save = sig(party, saveBag);
     let shownParty = party;
     let shownBag = saveBag;
@@ -452,12 +467,14 @@ export class Gen4Reader {
       shownParty = b.party;
       if (b.bag !== null) shownBag = this.bag(b.bag);
       // Nothing to wait for if the battle hasn't changed anything yet.
-      this.pending = sig(shownParty, shownBag) === save ? null : { save, mapId, reads: 0 };
+      this.pending = sig(shownParty, shownBag) === save ? null : { save, mapId, playSeconds, since: Date.now() };
     } else if (this.pending) {
       // The battle is over but its results (and a catch, which joins once named)
       // haven't reached the save. Like Gen 1/3 while a catch is named, the game is
       // unreadable until then, so the end of the battle and the catch arrive together.
-      if (this.pending.save === save && this.pending.mapId === mapId && ++this.pending.reads <= SETTLE_READS) return empty;
+      // Play time going backwards means an earlier state was loaded.
+      const p = this.pending;
+      if (p.save === save && p.mapId === mapId && playSeconds >= p.playSeconds && Date.now() - p.since <= SETTLE_MS) return empty;
       this.pending = null;
     }
     let badges = this.u8(tr + 0x1a);
@@ -478,7 +495,7 @@ export class Gen4Reader {
       activeSlot: b?.activeSlot ?? 0,
       activeHp: b?.activeHp ?? null,
       battleMon: b?.battleMon ?? null,
-      playSeconds: this.u16(tr + 0x22) * 3600 + this.u8(tr + 0x24) * 60 + this.u8(tr + 0x25),
+      playSeconds,
       bag: shownBag,
       x: this.u32(general + L.location + 8) | 0,
       y: this.u32(general + L.location + 12) | 0,
@@ -502,8 +519,11 @@ export function endlessRepel(reader: Gen4Reader): (main: Uint8Array, poke16: (a:
     const high = (a & 1) === 1;
     const put = (v: number) => poke16(even, high ? (word & 0xff) | (v << 8) : (word & 0xff00) | v);
     if (on) {
-      if ((high ? word >> 8 : word & 0xff) < 200) put(250);
-      applied = true;
+      // Only what this writes counts as ours: a Max Repel the player used is left alone.
+      if ((high ? word >> 8 : word & 0xff) < 200) {
+        put(250);
+        applied = true;
+      }
     } else {
       put(0);
       applied = false;

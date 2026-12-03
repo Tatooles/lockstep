@@ -110,8 +110,9 @@ function harness() {
   const differ = new EventDiffer({ wildStartDelay: 1 });
   const run = newRun({ name: 'Test', romKey: 'k', version: 'red' });
   const notices: Notice[] = [];
-  const step = () => {
+  const step = (patch?: (snap: ReturnType<Gen1Reader['read']>) => void) => {
     const snap = reader.read(game);
+    patch?.(snap);
     for (const ev of differ.update(snap)) notices.push(...applyEvent(run, ev, { data, snap }));
     syncMons(run, snap, data);
     return snap;
@@ -237,6 +238,30 @@ describe('nuzlocke engine', () => {
     expect(run.encounters.at(-1)).toMatchObject({ area: 'Route 22', species: RATTATA, outcome: 'caught' });
     expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
     expect(run.timeline.some((t) => t.kind === 'miss')).toBe(false);
+  });
+
+  it('counts catching the other foe of a wild double battle as the encounter', () => {
+    const { game, run, notices, step } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(RATTATA, 2, 0x2468);
+    step(double);
+    step(double);
+    // The first foe is knocked out; the second is caught.
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    game.endBattle();
+    step(double);
+    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, outcome: 'caught' }]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
+    expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
   });
 
   it('defers wild battle start until enemy data is loaded', () => {

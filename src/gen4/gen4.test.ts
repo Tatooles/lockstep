@@ -235,6 +235,12 @@ describe('Gen 4 Endless Repel', () => {
     repel(ram, poke16, false);
     expect(ram[counter - 0x02000000]).toBe(0);
     expect(ram[counter - 1 - 0x02000000]).toBe(0x5a);
+
+    // A Max Repel the player used (over 200 steps) is never touched, even when toggled off.
+    ram[counter - 0x02000000] = 240;
+    repel(ram, poke16, true);
+    repel(ram, poke16, false);
+    expect(ram[counter - 0x02000000]).toBe(240);
   });
 });
 

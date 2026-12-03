@@ -186,8 +186,11 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         const enc =
           run.encounters.find((e) => e.id === run.activeEncounterId) ??
           [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000);
-        if (enc && enc.species === m.species && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
+        // In a wild double battle either foe is the area's encounter: catching the other one counts.
+        const otherFoe = !!enc && enc.outcome === 'pending' && enc.kind === 'wild' && !!snap.field?.double;
+        if (enc && (enc.species === m.species || otherFoe) && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
           if (enc.outcome === 'failed') run.timeline.pop();
+          enc.species = m.species;
           enc.outcome = 'caught';
           enc.monKey = m.key;
           trackMon(run, m, enc.area, ev.mapId, 'caught', now);
