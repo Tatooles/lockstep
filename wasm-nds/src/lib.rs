@@ -15,6 +15,7 @@ pub mod nds;
 pub mod png;
 pub mod r3d;
 pub mod rtc;
+pub mod snd;
 pub mod spi;
 pub mod sys;
 pub mod vram;
@@ -131,4 +132,124 @@ pub extern "C" fn idle_permille() -> u32 {
     let a = (s.idle_ticks[0] * 1000 / now) as u32;
     let b = (s.idle_ticks[1] * 1000 / now) as u32;
     (a << 16) | b
+}
+
+/// Mix sound (off by default; costs time).
+#[no_mangle]
+pub extern "C" fn set_audio(on: u32) {
+    nds().sys.snd.enabled = on != 0
+}
+
+/// Interleaved stereo f32 ring of snd::AUDIO_LEN floats at 32768 Hz.
+#[no_mangle]
+pub extern "C" fn audio_ptr() -> *const f32 {
+    nds().sys.snd.ring.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn audio_write_pos() -> u32 {
+    nds().sys.snd.write
+}
+
+#[no_mangle]
+pub extern "C" fn audio_read_pos() -> u32 {
+    nds().sys.snd.read
+}
+
+#[no_mangle]
+pub extern "C" fn audio_set_read_pos(p: u32) {
+    nds().sys.snd.read = p % snd::AUDIO_LEN as u32
+}
+
+// ---- save states: the CPUs and the whole system, as raw bytes ----
+
+/// Bump when the machine's layout or meaning changes.
+const STATE_VERSION: u32 = 1;
+
+static mut STATE: Vec<u8> = Vec::new();
+
+fn state_parts() -> [(*mut u8, usize); 3] {
+    let n = nds();
+    [
+        (&mut n.arm9 as *mut _ as *mut u8, core::mem::size_of::<arm::Cpu>()),
+        (&mut n.arm7 as *mut _ as *mut u8, core::mem::size_of::<arm::Cpu>()),
+        (&mut n.sys as *mut _ as *mut u8, core::mem::size_of::<sys::Sys>()),
+    ]
+}
+
+#[no_mangle]
+pub extern "C" fn state_version() -> u32 {
+    STATE_VERSION
+}
+
+#[no_mangle]
+pub extern "C" fn state_size() -> u32 {
+    state_parts().iter().map(|p| p.1).sum::<usize>() as u32
+}
+
+#[allow(static_mut_refs)]
+#[no_mangle]
+pub extern "C" fn state_ptr() -> *mut u8 {
+    unsafe {
+        let size = state_size() as usize;
+        if STATE.len() != size {
+            STATE = vec![0; size];
+        }
+        STATE.as_mut_ptr()
+    }
+}
+
+/// Copy the machine into the state buffer.
+#[no_mangle]
+pub extern "C" fn save_state() {
+    let p = state_ptr();
+    let mut off = 0;
+    for (src, len) in state_parts() {
+        unsafe { core::ptr::copy_nonoverlapping(src, p.add(off), len) };
+        off += len;
+    }
+}
+
+/// Restore the machine from the state buffer (same core version and ROM).
+#[no_mangle]
+pub extern "C" fn load_state() {
+    let n = nds();
+    let (rom, rom_len, audio) = (n.sys.rom, n.sys.rom_len, n.sys.snd.enabled);
+    let p = state_ptr();
+    let mut off = 0;
+    for (dst, len) in state_parts() {
+        unsafe { core::ptr::copy_nonoverlapping(p.add(off), dst, len) };
+        off += len;
+    }
+    let s = &mut nds().sys;
+    s.rom = rom;
+    s.rom_len = rom_len;
+    s.rom_page_off = u32::MAX;
+    s.gx.render_dirty = true;
+    s.snd.enabled = audio;
+}
+
+/// Main RAM (4 MB at 0x02000000), for the tracker to read without side effects.
+#[no_mangle]
+pub extern "C" fn main_ptr() -> *const u8 {
+    nds().sys.main.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn poke8(addr: u32, v: u32) {
+    if addr >> 24 == 2 {
+        nds().sys.main[(addr & 0x3F_FFFF) as usize] = v as u8;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn poke16(addr: u32, v: u32) {
+    poke8(addr, v & 0xFF);
+    poke8(addr + 1, (v >> 8) & 0xFF);
+}
+
+#[no_mangle]
+pub extern "C" fn poke32(addr: u32, v: u32) {
+    poke16(addr, v & 0xFFFF);
+    poke16(addr + 2, v >> 16);
 }

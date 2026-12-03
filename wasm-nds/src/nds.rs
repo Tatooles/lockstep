@@ -149,6 +149,8 @@ impl Nds {
             self.sys.now = target;
             self.sys.run_events();
             if self.sys.frame_done || self.sys.now >= deadline {
+                let now = self.sys.now;
+                self.sys.snd_mix(now);
                 return;
             }
         }

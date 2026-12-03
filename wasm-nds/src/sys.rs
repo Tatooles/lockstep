@@ -10,6 +10,7 @@ use crate::cart::Cart;
 use crate::gpu::Gpu;
 use crate::gx::Gx;
 use crate::r3d::R3d;
+use crate::snd::Snd;
 use crate::rtc::Rtc;
 use crate::spi::Spi;
 use crate::vram::{Vram, R_ARM7};
@@ -193,6 +194,7 @@ pub struct Sys {
     pub touch: (u16, u16),
     /// When each sound channel's one-shot sample ends (ARM7 time), or 0.
     pub snd_end: [u64; 16],
+    pub snd: Snd,
     pub haltcnt: u8,
 
     // ---- stats ----
@@ -1206,6 +1208,9 @@ impl Sys {
 
     pub fn io7_write16(&mut self, addr: u32, v: u16) {
         let a = addr & 0xFF_FFFF;
+        if (0x400..0x520).contains(&a) {
+            self.snd_sync();
+        }
         if (a as usize) < self.io7.len() {
             wr16(&mut self.io7, a as usize, v);
         }
@@ -1215,7 +1220,11 @@ impl Sys {
         match a {
             0x138 => self.rtc.write(v as u8),
             0x188 | 0x18A => self.fifo_send(ARM7, v as u32),
-            0x402..=0x4FF if a & 0xF == 2 => self.sound_start(((a - 0x400) >> 4) as usize),
+            0x402..=0x4FF if a & 0xF == 2 => {
+                let ch = ((a - 0x400) >> 4) as usize;
+                self.sound_start(ch);
+                self.snd_start(ch);
+            }
             0x1C0 => self.spi.cnt = (self.spi.cnt & 0x80) | (v & 0xCF03),
             0x1C2 => self.spi_write(v as u8),
             0x300 => {

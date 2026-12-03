@@ -36,6 +36,11 @@ fn main() {
             }
         }
     }
+    let wav: Option<String> = arg("--wav");
+    if let Some(t) = arg("--time") {
+        nds.sys.rtc.secs = t.parse().unwrap();
+    }
+    let mut pcm: Vec<i16> = Vec::new();
     let shots: Vec<u64> = arg("--shots").map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
     let prefix = arg("--prefix").unwrap_or_else(|| "shot".into());
     let t0 = Instant::now();
@@ -55,7 +60,18 @@ fn main() {
         if Some(f) == arg("--prof").and_then(|s| s.parse().ok()) {
             nds.prof = Some(Box::default());
         }
+        if wav.is_some() {
+            nds.sys.snd.enabled = true;
+        }
         nds.run_frame();
+        if wav.is_some() {
+            let sn = &mut nds.sys.snd;
+            while sn.read != sn.write {
+                let v = sn.ring[sn.read as usize];
+                pcm.push((v * 32767.0) as i16);
+                sn.read = (sn.read + 1) % lockstep_nds::snd::AUDIO_LEN as u32;
+            }
+        }
         if shots.contains(&(f + 1)) {
             let p = format!("{prefix}-{}.png", f + 1);
             std::fs::write(&p, lockstep_nds::png::screens(&nds.sys.gpu.top, &nds.sys.gpu.bottom)).unwrap();
@@ -85,6 +101,29 @@ fn main() {
         }
     }
     let dt = t0.elapsed().as_secs_f64();
+    if let Some(path) = &wav {
+        let mut out = Vec::new();
+        let data_len = (pcm.len() * 2) as u32;
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&32768u32.to_le_bytes());
+        out.extend_from_slice(&(32768u32 * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for v in &pcm {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(path, out).unwrap();
+        let peak = pcm.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        let rms = (pcm.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / pcm.len().max(1) as f64).sqrt();
+        println!("wav: {} samples, peak {peak}, rms {rms:.0}", pcm.len() / 2);
+    }
     #[cfg(feature = "stats")]
     {
         let (i9, i7) = (nds.arm9.insns as f64, nds.arm7.insns as f64);

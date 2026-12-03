@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Shoulder } from '../core/constants.ts';
+import { Button, Face, Shoulder } from '../core/constants.ts';
 import { prefs } from './prefs.ts';
 
 /** What the controls drive: a Game Boy or a GBA session. */
@@ -138,12 +138,13 @@ const KEYMAP: Record<string, number> = {
 };
 
 const SHOULDER_KEYMAP: Record<string, number> = { ...KEYMAP, KeyQ: Shoulder.L, KeyE: Shoulder.R };
+const DS_KEYMAP: Record<string, number> = { ...SHOULDER_KEYMAP, KeyC: Face.X, KeyV: Face.Y };
 
-export function useKeyboard(session: Pad, enabled: boolean, shoulders = false) {
+export function useKeyboard(session: Pad, enabled: boolean, shoulders = false, face = false) {
   useEffect(() => {
     if (!enabled) return;
-    const keymap = shoulders ? SHOULDER_KEYMAP : KEYMAP;
-    const buttons = shoulders ? 10 : 8;
+    const keymap = face ? DS_KEYMAP : shoulders ? SHOULDER_KEYMAP : KEYMAP;
+    const buttons = face ? 12 : shoulders ? 10 : 8;
     const isTyping = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
@@ -179,14 +180,14 @@ export function useKeyboard(session: Pad, enabled: boolean, shoulders = false) {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [session, enabled, shoulders]);
+  }, [session, enabled, shoulders, face]);
 }
 
 /** Standard-mapping gamepads (Bluetooth controllers, etc.). With shoulders, L1/R1 are L/R and R2 changes speed. */
-export function useGamepad(session: Pad, shoulders = false) {
+export function useGamepad(session: Pad, shoulders = false, face = false) {
   useEffect(() => {
     let raf = 0;
-    const prev = new Array(10).fill(false);
+    const prev = new Array(12).fill(false);
     let ffPrev = false;
     const poll = () => {
       raf = requestAnimationFrame(poll);
@@ -207,7 +208,9 @@ export function useGamepad(session: Pad, shoulders = false) {
         b(9),
       ];
       // Button.Right=0, Left=1, Up=2, Down=3, A=4, B=5, Select=6, Start=7, then L, R
-      if (shoulders) state.push(b(4), b(5));
+      if (shoulders || face) state.push(b(4), b(5));
+      // DS: the top face button is X, the left one Y.
+      if (face) state.push(b(3), b(2));
       state.forEach((v, i) => {
         if (v !== prev[i]) {
           session.press(i, v);
@@ -220,7 +223,7 @@ export function useGamepad(session: Pad, shoulders = false) {
     };
     raf = requestAnimationFrame(poll);
     return () => cancelAnimationFrame(raf);
-  }, [session, shoulders]);
+  }, [session, shoulders, face]);
 }
 
 interface ControlsProps {
@@ -228,12 +231,14 @@ interface ControlsProps {
   speed: number;
   onMenu: () => void;
   onGrind?: () => void;
-  /** Show L and R (GBA). */
+  /** Show L and R (GBA, DS). */
   shoulders?: boolean;
+  /** Show X and Y with A and B (DS). */
+  face?: boolean;
   menuLabel?: string;
 }
 
-export function Controls({ session, speed, onMenu, onGrind, shoulders, menuLabel = 'Run' }: ControlsProps) {
+export function Controls({ session, speed, onMenu, onGrind, shoulders, face, menuLabel = 'Run' }: ControlsProps) {
   return (
     <div className="controls">
       {shoulders && (
@@ -243,10 +248,19 @@ export function Controls({ session, speed, onMenu, onGrind, shoulders, menuLabel
         </div>
       )}
       <DPad session={session} />
-      <div className="ab">
-        <Key session={session} button={Button.B} className="key b" label="B" />
-        <Key session={session} button={Button.A} className="key a" label="A" />
-      </div>
+      {face ? (
+        <div className="abxy">
+          <Key session={session} button={Face.X} className="key x" label="X" />
+          <Key session={session} button={Face.Y} className="key y" label="Y" />
+          <Key session={session} button={Button.A} className="key a" label="A" />
+          <Key session={session} button={Button.B} className="key b" label="B" />
+        </div>
+      ) : (
+        <div className="ab">
+          <Key session={session} button={Button.B} className="key b" label="B" />
+          <Key session={session} button={Button.A} className="key a" label="A" />
+        </div>
+      )}
       <div className="pills">
         <Key session={session} button={Button.Select} className="pill" label="Select" />
         <Key session={session} button={Button.Start} className="pill" label="Start" />

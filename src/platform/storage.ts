@@ -14,10 +14,11 @@ export interface RomRecord {
   title: string;
   version: string | null;
   /** Absent for Game Boy games (records from before GBA support). */
-  system?: 'gba';
+  system?: 'gba' | 'nds';
   size: number;
   addedAt: number;
   lastPlayedAt: number;
+  /** Empty for DS games: their ROM is kept apart (kv `romdata:<key>`) so listing the library stays cheap. */
   data: Uint8Array;
 }
 
@@ -84,6 +85,7 @@ export const db = {
 
   getKv: <T>(k: string) => tx<T | undefined>('kv', 'readonly', (s) => s.get(k)),
   putKv: (k: string, v: unknown) => tx('kv', 'readwrite', (s) => s.put(v, k)),
+  deleteKv: (k: string) => tx('kv', 'readwrite', (s) => s.delete(k)),
 };
 
 export async function romKeyFor(data: Uint8Array): Promise<string> {

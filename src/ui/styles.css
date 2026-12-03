@@ -1851,3 +1851,87 @@ select.outcome {
     display: none;
   }
 }
+
+/* ---------- Nintendo DS ---------- */
+/* Both screens stacked in one canvas; the bottom one takes touches. */
+.play.ds .screen-wrap {
+  width: min(100%, calc((100dvh - 440px) * 2 / 3), 520px);
+  border-radius: 14px;
+  padding: 8px;
+}
+.play.ds.no-team .screen-wrap {
+  width: min(100%, calc((100dvh - 330px) * 2 / 3), 520px);
+}
+.play.ds .screen {
+  aspect-ratio: 256 / 384;
+  touch-action: none;
+}
+.play.ds .controls {
+  grid-template-rows: auto 1fr auto;
+  min-height: 190px;
+}
+.play.ds .dpad {
+  transform: scale(0.86);
+  transform-origin: left center;
+}
+.abxy {
+  justify-self: end;
+  position: relative;
+  width: 156px;
+  height: 156px;
+  margin-right: 2px;
+}
+.abxy .key {
+  width: 54px;
+  height: 54px;
+  font-size: 17px;
+}
+.abxy .key.x {
+  left: 51px;
+  top: 0;
+}
+.abxy .key.y {
+  left: 0;
+  top: 51px;
+}
+.abxy .key.a {
+  right: 0;
+  left: auto;
+  top: 51px;
+}
+.abxy .key.b {
+  left: 51px;
+  top: 102px;
+}
+.abxy .key span {
+  transform: none;
+}
+.slot canvas.nds {
+  aspect-ratio: 128 / 192;
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .play.ds {
+    grid-template-rows: auto 1fr auto;
+  }
+  .play.ds .screen-wrap {
+    width: fit-content;
+  }
+  .abxy {
+    grid-column: 3;
+    grid-row: 2;
+    align-self: center;
+    justify-self: center;
+    margin: 0;
+  }
+}
+@media (min-width: 1000px) and (min-height: 600px) and (hover: hover) {
+  .play.ds .screen-wrap {
+    width: min(100%, calc((100dvh - 290px) * 2 / 3));
+  }
+  .play.ds.no-team .screen-wrap {
+    width: min(100%, calc((100dvh - 220px) * 2 / 3));
+  }
+  .abxy {
+    display: none;
+  }
+}

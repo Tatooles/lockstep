@@ -20,6 +20,8 @@ pub struct Spi {
     fw_cmd: u8,
     fw_pos: u32,
     fw_addr: u32,
+    /// Flash status: bit 1 write enable latch.
+    fw_status: u8,
     pm_index: u8,
     pm_pos: u32,
     pub pm_regs: [u8; 8],
@@ -106,6 +108,11 @@ impl Spi {
             self.fw_cmd = v;
             self.fw_pos = 1;
             self.fw_addr = 0;
+            match v {
+                0x06 => self.fw_status |= 2,
+                0x04 => self.fw_status &= !2,
+                _ => {}
+            }
             return 0;
         }
         let pos = self.fw_pos;
@@ -123,8 +130,34 @@ impl Spi {
                 self.fw_addr += 1;
                 r
             }
-            0x05 => 0,
+            0x05 => self.fw_status,
             0x9F => [0x20, 0x40, 0x12][((pos - 1) % 3) as usize],
+            // Page write / page program / page erase / sector erase (with the write latch).
+            0x0A | 0x02 | 0xDB | 0xD8 => {
+                if pos <= 3 {
+                    self.fw_addr = (self.fw_addr << 8) | v as u32;
+                    if pos == 3 && self.fw_status & 2 != 0 {
+                        let a = self.fw_addr as usize & (FW_SIZE - 1);
+                        match self.fw_cmd {
+                            0xDB => self.fw[a & !0xFF..(a & !0xFF) + 0x100].fill(0xFF),
+                            0xD8 => self.fw[a & !0xFFFF..(a & !0xFFFF) + 0x10000].fill(0xFF),
+                            _ => {}
+                        }
+                    }
+                    return 0;
+                }
+                if self.fw_status & 2 != 0 {
+                    let a = self.fw_addr as usize & (FW_SIZE - 1);
+                    match self.fw_cmd {
+                        0x0A => self.fw[a] = v,
+                        0x02 => self.fw[a] &= v,
+                        _ => {}
+                    }
+                    // Wraps within the 256-byte page.
+                    self.fw_addr = (self.fw_addr & !0xFF) | ((self.fw_addr + 1) & 0xFF);
+                }
+                0
+            }
             _ => 0,
         }
     }
@@ -199,7 +232,13 @@ impl Spi {
     fn release(&mut self, device: u16) {
         match device {
             0 => self.pm_pos = 0,
-            1 => self.fw_pos = 0,
+            1 => {
+                // A write or erase ends when the chip is deselected.
+                if matches!(self.fw_cmd, 0x0A | 0x02 | 0xDB | 0xD8) && self.fw_pos > 3 {
+                    self.fw_status &= !2;
+                }
+                self.fw_pos = 0
+            }
             _ => {}
         }
     }
