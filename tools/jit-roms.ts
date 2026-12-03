@@ -20,6 +20,9 @@ const ROMS: [string, string[]][] = [
   ['loop', ['--hook', '8000208']],
   ['blocks', []],
   ['blhalf', []],
+  ['idlepatch', []],
+  ['iofetch', []],
+  ['idleline', ['--hook', '300003E']],
 ];
 
 /** The .text section of a 32-bit little-endian ELF object. */

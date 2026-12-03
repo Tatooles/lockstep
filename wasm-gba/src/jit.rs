@@ -300,7 +300,11 @@ impl Target for GbaTarget<'_> {
     }
 
     fn loop_is_pure(&mut self, start: u32, end: u32) -> bool {
-        Cpu::loop_is_pure(self.sys, start, end)
+        // The cartridge's RTC registers (0xC4..0xC9 in ROM's first 256 bytes)
+        // read as opcodes that change: there "pure" (call the interpreter's
+        // check at run time) is the safe answer.
+        let gpio = (start..end).step_by(2).any(|a| (8..=0xD).contains(&(a >> 24)) && a & 0x01FF_FF00 == 0);
+        gpio || Cpu::loop_is_pure(self.sys, start, end)
     }
 }
 
@@ -419,23 +423,38 @@ impl Gba {
         // Natively nothing installs (see `install`), so every region is
         // translated and then interpreted: that still exercises the
         // translator (run --jit).
+        if cfg!(not(target_arch = "wasm32")) {
+            j.max_install_fails = u32::MAX;
+        }
+        j.install_fails = 0;
+        j.install_flushed = false;
         j.enabled = on;
         update_reload(&self.sys);
     }
 
     /// Refill the prefetched opcodes for the current pc the way the
-    /// interpreter's fetches would have (same side effects, no time).
+    /// interpreter's fetches would have (same side effects, and compiled
+    /// code has already charged their time).
     fn refill(&mut self) {
         let t = self.sys.now;
-        if self.cpu.thumb() {
-            let pc = self.cpu.r[15].wrapping_sub(4);
+        let thumb = self.cpu.thumb();
+        let isz = if thumb { 2 } else { 4 };
+        let pc = self.cpu.r[15].wrapping_sub(2 * isz);
+        // I/O reads (timers, VCOUNT) depend on the cycle. Only a branch exit
+        // refills from I/O (code next to it isn't compiled), and it charged
+        // both fetches: take them back and fetch at the interpreter's cycles.
+        let io = pc >> 24 == 4 || pc.wrapping_add(isz) >> 24 == 4;
+        if io {
+            self.sys.now -= (fetch_cost(&self.sys, pc, thumb, false) + fetch_cost(&self.sys, pc.wrapping_add(isz), thumb, true)) as u64;
+        }
+        if thumb {
             self.cpu.pipe[0] = self.sys.fetch16(pc, false);
             self.cpu.pipe[1] = self.sys.fetch16(pc.wrapping_add(2), true);
         } else {
-            let pc = self.cpu.r[15].wrapping_sub(8);
             self.cpu.pipe[0] = self.sys.fetch32(pc, false);
             self.cpu.pipe[1] = self.sys.fetch32(pc.wrapping_add(4), true);
         }
+        debug_assert!(!io || self.sys.now == t);
         self.sys.now = t;
     }
 

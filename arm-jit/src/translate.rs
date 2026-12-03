@@ -350,6 +350,9 @@ pub struct Translator {
     pub names: bool,
     /// This function's exit table (index 0 unused).
     exits: Vec<Exit>,
+    /// Code lines of idle-loop bodies judged not idle here: a write there
+    /// must drop the function, since the verdict is baked in.
+    idle_pages: Vec<u32>,
     /// Most cycles any fast-path access costs.
     fast_acc: u32,
     /// Translations dropped for a cost-accounting bug (see Func::bad).
@@ -405,6 +408,7 @@ impl Translator {
             trace: false,
             names: false,
             exits: Vec::new(),
+            idle_pages: Vec::new(),
             fast_acc: 0,
             bad_flow: 0,
             insns: Vec::new(),
@@ -1936,6 +1940,7 @@ impl Translator {
         self.f.pending = false;
         self.f.bad = false;
         self.exits.clear();
+        self.idle_pages.clear();
         self.exits.push(Exit { pc: 0, pipe: None, ret: RET_OK, mid: false });
 
         // Body first (into a scratch buffer) so the prologue knows which
@@ -2065,6 +2070,7 @@ impl Translator {
                 }
             }
         }
+        pages.extend_from_slice(&self.idle_pages);
         Some(Info { insns: ninsns, entries, pages, exits: core::mem::take(&mut self.exits) })
     }
 

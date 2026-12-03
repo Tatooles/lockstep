@@ -307,13 +307,27 @@ impl Translator {
     fn idle_check<T: Target>(&mut self, t: &mut T, branch: u32, target: u32) {
         let lay = self.lay;
         if !t.loop_is_pure(target, branch) {
-            // Only the bookkeeping: remember this branch as not idle.
+            // The verdict is baked in: rewriting the body must drop this.
+            let mut a = target;
+            while a < branch {
+                if let Some(p) = t.page(a) {
+                    if self.idle_pages.last() != Some(&p) {
+                        self.idle_pages.push(p);
+                    }
+                }
+                a += 2;
+            }
+            // Usually just the bookkeeping: remember this branch as not idle.
+            // But if the interpreter already judged this branch pure (before
+            // the loop was rewritten), its stale verdict stands: run the
+            // helper, as it would.
+            self.flush();
             let f = &mut self.f;
             f.u32_const(lay.idle_pc);
             f.i32_load(0);
             f.u32_const(branch);
             f.i32_ne();
-            f.if_v(crate::wasm::VOID);
+            f.if_();
             f.u32_const(lay.idle_pc);
             f.u32_const(branch);
             f.i32_store(0);
@@ -323,10 +337,22 @@ impl Translator {
             f.u32_const(lay.idle_seen);
             f.i32_const(0);
             f.i32_store8(0);
-            f.end();
+            f.else_();
+            f.u32_const(lay.idle_pure);
+            f.i32_load8_u(0);
+            f.if_();
+            self.call_idle(branch, target);
+            self.f.end();
+            self.f.end();
             return;
         }
-        // The helper snapshots every register and the flags: put them in memory.
+        self.call_idle(branch, target);
+    }
+
+    /// Call the idle helper, which snapshots every register and the flags
+    /// (so put them in memory) and may skip time.
+    fn call_idle(&mut self, branch: u32, target: u32) {
+        let lay = self.lay;
         self.spill_all();
         self.f.u32_const(branch);
         self.f.u32_const(target);

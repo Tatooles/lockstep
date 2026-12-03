@@ -249,6 +249,13 @@ pub struct Jit {
     /// Debugging: stop compiling after this many regions (bisects a
     /// divergence down to the region that causes it).
     pub max_compiles: u32,
+    /// Installs that may fail in a row before compiling stops (a browser
+    /// that rejects every module shouldn't keep paying for translations).
+    /// The first time, everything is dropped instead, in case the browser
+    /// was out of memory for code; the second time is for good.
+    pub max_install_fails: u32,
+    pub install_fails: u32,
+    pub install_flushed: bool,
     /// Visits before a pc is compiled (HOT_THRESHOLD; tests use 1).
     pub hot_threshold: u16,
     /// Debugging: entry of the last region compiled.
@@ -297,6 +304,9 @@ impl Jit {
             stats: Stats::default(),
             enabled: false,
             max_compiles: u32::MAX,
+            max_install_fails: 16,
+            install_fails: 0,
+            install_flushed: false,
             hot_threshold: HOT_THRESHOLD,
             last_pc: 0,
             failed_pcs: Vec::new(),
@@ -336,12 +346,18 @@ impl Jit {
     /// Translate the region at `pc` and install it. On failure (nothing
     /// translatable there), records the pc as interpret-only.
     pub fn compile<T: Target>(&mut self, t: &mut T, pc: u32, thumb: bool, install: CompileFn) {
+        if self.install_fails >= self.max_install_fails && !self.install_flushed {
+            self.install_flushed = true;
+            self.install_fails = 0;
+            self.flush();
+            self.stats.flushes += 1;
+        }
         // Checked before translating, so the cap can be passed by one module.
         if self.live_bytes > self.max_live_bytes || self.fns.len() >= MAX_RECORDS {
             self.flush();
             self.stats.flushes += 1;
         }
-        let res = if self.stats.compiled < self.max_compiles {
+        let res = if self.stats.compiled < self.max_compiles && self.install_fails < self.max_install_fails {
             self.last_pc = pc | thumb as u32;
             self.tr.translate(t, pc, thumb, &mut self.buf)
         } else {
@@ -357,12 +373,14 @@ impl Jit {
                     if reuse != 0 {
                         self.free_slots.push(reuse);
                     }
+                    self.install_fails += 1;
                     self.stats.failed += 1;
                     if self.failed_pcs.len() < 64 {
                         self.failed_pcs.push(pc | thumb as u32 | 0x8000_0000);
                     }
                     self.add_entry(&mut rec, id, pc | thumb as u32, 0, 0, 0, 0);
                 } else {
+                    self.install_fails = 0;
                     rec.slot = slot;
                     rec.bytes = self.buf.len() as u32;
                     self.live_bytes += rec.bytes as u64;
