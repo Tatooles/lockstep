@@ -340,6 +340,13 @@ impl<const I: usize> Target for DsTarget<'_, I> {
 
     fn loop_is_pure(&mut self, start: u32, end: u32) -> bool {
         if I == ARM9 {
+            // The interpreter's check reads through the data bus, which sees
+            // DTCM where it overlays code; DTCM stores don't drop compiled
+            // code, so there "pure" (check at run time) is the safe answer.
+            let c = &self.sys.cp15;
+            if (start..end).step_by(2).any(|a| a & c.dtcm_mask == c.dtcm_base) {
+                return true;
+            }
             Cpu::loop_is_pure(&mut Bus9(self.sys), start, end)
         } else {
             Cpu::loop_is_pure(&mut Bus7(self.sys), start, end)
@@ -478,9 +485,15 @@ impl Nds {
     /// Turn compiled code on or off for both CPUs.
     pub fn set_jit(&mut self, on: bool) {
         for cpu in [ARM9, ARM7] {
+            // Off and never on: nothing to drop, and allocating the cache
+            // would grow memory under the host's views for nothing.
+            if !on && !enabled(cpu) && unsafe { JIT[cpu].is_null() } {
+                continue;
+            }
             let j = jit(cpu);
             j.flush();
             j.install_fails = 0;
+            j.install_flushed = false;
             j.enabled = on;
             update_reload(cpu);
         }

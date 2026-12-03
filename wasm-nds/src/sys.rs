@@ -1758,8 +1758,7 @@ impl Sys {
     }
 
     pub fn cp15_update(&mut self) {
-        // Compiled ARM9 code has the TCM layout baked in.
-        crate::jit::flush(ARM9);
+        let old = (self.cp15.itcm_size, self.cp15.dtcm_mask, self.cp15.dtcm_base);
         let c = self.cp15.control;
         if c & (1 << 16) != 0 && c & (1 << 17) == 0 {
             let size = 512u32 << ((self.cp15.dtcm_reg >> 1) & 0x1F).min(22);
@@ -1775,6 +1774,10 @@ impl Sys {
             self.cp15.itcm_size = 512u32 << ((self.cp15.itcm_reg >> 1) & 0x1F).min(22);
         } else {
             self.cp15.itcm_size = 0;
+        }
+        // Compiled ARM9 code has the TCM layout baked in.
+        if (self.cp15.itcm_size, self.cp15.dtcm_mask, self.cp15.dtcm_base) != old {
+            crate::jit::flush(ARM9);
         }
     }
 

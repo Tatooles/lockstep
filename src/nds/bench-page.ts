@@ -2,9 +2,9 @@
 // from tools/jit-check-nds.ts --save) from the dev server and measures
 // uncapped CPU-only speed (rendering off) in chunks of 600 frames, walking
 // left and right, without reloading: how speed settles as the JIT warms up.
-// ?rom=<name>&chunks=<n>&jit=0&auto=1&label=<text>
+// ?rom=<name>&chunks=<n>&jit=1&auto=1&label=<text> (the DS JIT is opt-in, as in
+// the app)
 
-import { jitWanted } from '../gba/load.ts';
 import { Nds, NDS_FPS, NDS_H, NDS_W, NdsKey } from './nds.ts';
 import wasmUrl from './lockstep_nds.wasm?url';
 
@@ -16,6 +16,7 @@ const ctx = $<HTMLCanvasElement>('screen').getContext('2d')!;
 const params = new URLSearchParams(location.search);
 const name = params.get('rom') ?? 'platinum';
 const chunks = Number(params.get('chunks') ?? 8);
+const jit = params.get('jit') === '1';
 
 let nds: Nds | null = null;
 let romLabel = '';
@@ -51,11 +52,11 @@ async function load(rom: Uint8Array, st: Uint8Array | null, label: string) {
       log(`state not loaded: ${(e as Error).message}`);
     }
   }
-  nds.jitEnabled = jitWanted();
+  nds.jitEnabled = jit;
   romLabel = `${label}${loaded ? ' (overworld state)' : ' (from power-on, no state)'}`;
   nds.runFrame();
   ctx.putImageData(new ImageData(new Uint8ClampedArray(nds.top), NDS_W, NDS_H), 0, 0);
-  lines = [`ROM: ${romLabel}`, `JIT: ${jitWanted() ? 'on' : 'off (?jit=0)'}`];
+  lines = [`ROM: ${romLabel}`, `JIT: ${jit ? 'on' : 'off (?jit=1 turns it on)'}`];
   out.textContent = lines.join('\n');
   runBtn.disabled = false;
   runBtn.textContent = `Run benchmark (${chunks} × 600 frames)`;
@@ -64,7 +65,7 @@ async function load(rom: Uint8Array, st: Uint8Array | null, label: string) {
 async function run() {
   if (!nds) return;
   runBtn.disabled = true;
-  lines = [`ROM: ${romLabel}`, `JIT: ${jitWanted() ? 'on' : 'off (?jit=0)'}`, 'CPU-only ms/frame per 600 frames:'];
+  lines = [`ROM: ${romLabel}`, `JIT: ${jit ? 'on' : 'off (?jit=1 turns it on)'}`, 'CPU-only ms/frame per 600 frames:'];
   nds.render = false;
   const per: number[] = [];
   for (let c = 0, f = 0; c < chunks; c++) {
@@ -86,7 +87,7 @@ async function run() {
   // Report to the dev server (tools/out/bench-results.jsonl); harmless if absent.
   fetch('/__bench-result', {
     method: 'POST',
-    body: JSON.stringify({ at: new Date().toISOString(), core: 'nds', rom: romLabel, ua: navigator.userAgent, label: params.get('label') ?? '', jit: jitWanted(), steadyMsPerFrame: per }),
+    body: JSON.stringify({ at: new Date().toISOString(), core: 'nds', rom: romLabel, ua: navigator.userAgent, label: params.get('label') ?? '', jit, steadyMsPerFrame: per }),
   }).catch(() => {});
   runBtn.disabled = false;
   runBtn.textContent = 'Run again';

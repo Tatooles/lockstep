@@ -674,7 +674,8 @@ impl Translator {
         f.get(res);
         f.i64_extend_i32_s();
         f.i64_ne();
-        f.if_();
+        // Only sets a flag and a value: no cycles, no exits.
+        f.if_v(VOID);
         f.u32_const(cpsr);
         f.u32_const(cpsr);
         f.i32_load(0);
@@ -708,7 +709,8 @@ impl Translator {
         f.get(res);
         f.i64_extend_i32_s();
         f.i64_ne();
-        f.if_();
+        // Only sets a flag and a value: no cycles, no exits.
+        f.if_v(VOID);
         f.u32_const(cpsr);
         f.u32_const(cpsr);
         f.i32_load(0);

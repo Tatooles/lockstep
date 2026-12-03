@@ -167,6 +167,8 @@ export class Nds {
    */
   set jitEnabled(on: boolean) {
     this.x.set_jit(on ? 1 : 0);
+    // Turning it on allocates the code cache, which can grow Wasm memory.
+    this.views();
   }
 
   set audio(on: boolean) {
