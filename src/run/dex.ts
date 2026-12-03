@@ -1,5 +1,5 @@
 // What the run engine and the tracker UI need to know about a game, whichever
-// generation it is. Gen1Data and Gen3Data implement it.
+// generation it is. Gen1Data, Gen3Data and Gen4Data implement it.
 
 import type { BattleInfo, WildSection } from './battle.ts';
 import type { Snapshot } from './events.ts';
@@ -12,7 +12,7 @@ export interface DexMove {
 }
 
 export interface Dex {
-  readonly gen: 1 | 3;
+  readonly gen: 1 | 3 | 4;
   /** Lowercase version id, e.g. 'red' or 'emerald'. */
   readonly version: string;
   speciesName(species: number): string;
