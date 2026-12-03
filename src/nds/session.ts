@@ -91,6 +91,8 @@ export class NdsSession {
   private repel = false;
   /** Whether the cartridge save holds anything (a game that has never saved exports nothing useful). */
   private saved = false;
+  /** An in-game save not yet in storage (the core's dirty bit is consumed when read). */
+  private savePending = false;
 
   private view: SessionView;
   private listeners = new Set<() => void>();
@@ -135,18 +137,20 @@ export class NdsSession {
       try {
         s.nds.loadState(resume.state);
         s.nds.setTime(new Date());
+        s.updateSaved();
       } catch (err) {
         console.warn('Could not restore resume state', err);
         await db.deleteState(rom.key, 'resume');
       }
     }
     await s.tracker.restore();
-    // The game may have been removed from the library while it was loading.
-    if (!(await db.getKv(`romdata:${rom.key}`))) {
-      await s.destroy();
+    await db.putRom({ ...rom, data: new Uint8Array(0), version: s.data?.version ?? rom.version, lastPlayedAt: Date.now() });
+    // The game may have been removed while it was loading (removal deletes the ROM data first).
+    if (!(await db.hasKv(`romdata:${rom.key}`))) {
+      await db.deleteRom(rom.key);
+      s.discard();
       throw new Error('That game is no longer on this device.');
     }
-    await db.putRom({ ...rom, data: new Uint8Array(0), version: s.data?.version ?? rom.version, lastPlayedAt: Date.now() });
     s.start();
     return s;
   }
@@ -502,9 +506,10 @@ export class NdsSession {
     if (!this.canUseStates()) throw new Error('Save states are disabled for this run');
     const rec = await db.getState<Uint8Array>(this.rom.key, slot);
     if (!rec) return false;
-    // Keep a pending in-game save before the state replaces it in memory.
+    // Keep a pending in-game save before the state replaces it in memory (a failed write stops the load).
     await this.persistSave();
     this.nds.loadState(rec.state);
+    this.updateSaved();
     this.nds.setTime(new Date());
     this.tracker.resync();
     this.clearAudio();
@@ -519,9 +524,14 @@ export class NdsSession {
   // ---- persistence ----
   private async persistSave(): Promise<void> {
     const n = this.nds;
-    if (!n.saveDirty) return;
-    this.saved = true;
+    if (n.saveDirty) this.savePending = true;
+    if (!this.savePending) return;
     await db.putSram(this.rom.key, n.save.slice());
+    this.savePending = false;
+    if (!this.saved) {
+      this.saved = true;
+      this.publish();
+    }
   }
 
   private async saveResume(): Promise<void> {
@@ -558,6 +568,14 @@ export class NdsSession {
     return this.saved;
   }
 
+  private updateSaved(): void {
+    const saved = this.nds.save.some((b) => b !== 0xff);
+    if (saved !== this.saved) {
+      this.saved = saved;
+      this.publish();
+    }
+  }
+
   exportSave(): Blob {
     return new Blob([this.nds.save.slice()], { type: 'application/octet-stream' });
   }
@@ -574,6 +592,12 @@ export class NdsSession {
   }
 
   async destroy(): Promise<void> {
+    this.discard();
+    await this.flush();
+  }
+
+  /** Stop and release everything without writing anything back. */
+  private discard(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     clearInterval(this.sramTimer);
@@ -582,7 +606,6 @@ export class NdsSession {
     this.tracker.dispose();
     document.removeEventListener('visibilitychange', this.onVis);
     window.removeEventListener('pagehide', this.onHide);
-    await this.flush();
     void this.audio.ctx?.close();
   }
 }

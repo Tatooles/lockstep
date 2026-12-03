@@ -92,11 +92,14 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
       return;
     }
     const header = parseNdsHeader(head);
-    const key = await ndsKeyFor(file, head);
+    const key = await ndsKeyFor(file);
+    // Re-adding a game that's already here must never delete its ROM on failure.
+    const existed = await db.hasKv(`romdata:${key}`);
     // The ROM goes in its own entry so listing the library never loads it.
     try {
       await db.putKv(`romdata:${key}`, file);
     } catch (err) {
+      if (isQuota(err)) throw err;
       // iOS WebKit can refuse to store a File from an input; storing its bytes works.
       console.warn('Storing the ROM file failed; storing its bytes instead', err);
       try {
@@ -121,7 +124,7 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
     try {
       await save(rec);
     } catch (err) {
-      await db.deleteKv(`romdata:${key}`).catch(() => {});
+      if (!existed) await db.deleteKv(`romdata:${key}`).catch(() => {});
       throw err;
     }
     onOpen(rec);
@@ -189,8 +192,9 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
 
   const remove = async (r: RomRecord) => {
     if (!confirm(`Remove ${r.name} from this device? Its in-game save and save states stay unless you clear site data.`)) return;
-    await db.deleteRom(r.key);
+    // The ROM data goes first: a DS game opening meanwhile checks for it after writing its record.
     if (r.system === 'nds') await db.deleteKv(`romdata:${r.key}`);
+    await db.deleteRom(r.key);
     await refresh();
   };
 
@@ -253,7 +257,11 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
 }
 
 /** A readable message for a failed import (storage full, or the browser refused). */
+function isQuota(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'QuotaExceededError';
+}
+
 function storageMessage(err: unknown): string {
-  if (err instanceof DOMException && err.name === 'QuotaExceededError') return 'There isn’t enough storage space on this device for that game.';
+  if (isQuota(err)) return 'There isn’t enough storage space on this device for that game.';
   return 'That game could not be added.';
 }

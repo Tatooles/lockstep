@@ -1105,8 +1105,13 @@ impl Sys {
             0x1A4..=0x1A7 => {
                 let sh = (a & 3) * 8;
                 let c = (self.cart.romctrl & !(0xFF << sh)) | ((v as u32) << sh);
-                let half = a & 2;
-                self.io_common_write16(cpu, 0x1A4 | half, (c >> (half * 8)) as u16);
+                if a == 0x1A7 {
+                    // The byte with the start bit.
+                    self.romctrl_write(c);
+                } else {
+                    // Settings only: a running transfer keeps its busy and data-ready bits.
+                    self.cart.romctrl = (c & !0x8080_0000) | (self.cart.romctrl & 0x8080_0000);
+                }
             }
             0x1A8..=0x1AF => self.cart.cmd[(a - 0x1A8) as usize] = v,
             _ => {}

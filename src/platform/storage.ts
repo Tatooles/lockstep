@@ -55,8 +55,14 @@ function tx<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStor
       new Promise<T>((resolve, reject) => {
         const t = db.transaction(store, mode);
         const req = fn(t.objectStore(store));
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        if (mode === 'readonly') {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+          return;
+        }
+        // A write isn't done until its transaction commits (it can still abort, e.g. over quota).
+        t.oncomplete = () => resolve(req.result);
+        t.onabort = t.onerror = () => reject(t.error ?? req.error);
       }),
   );
 }
@@ -86,6 +92,8 @@ export const db = {
   getKv: <T>(k: string) => tx<T | undefined>('kv', 'readonly', (s) => s.get(k)),
   putKv: (k: string, v: unknown) => tx('kv', 'readwrite', (s) => s.put(v, k)),
   deleteKv: (k: string) => tx('kv', 'readwrite', (s) => s.delete(k)),
+  /** Whether a key exists, without reading its (possibly large) value. */
+  hasKv: (k: string) => tx<number>('kv', 'readonly', (s) => s.count(k)).then((n) => n > 0),
 };
 
 export async function romKeyFor(data: Uint8Array): Promise<string> {

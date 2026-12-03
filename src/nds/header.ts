@@ -41,37 +41,12 @@ export function parseNdsHeader(head: Uint8Array): NdsHeader {
   return { title: ascii(head, 0, 12), code: ascii(head, 12, 16), version: head[0x1e] };
 }
 
-/** Bytes hashed from each sampled region (the code binaries and file tables are hashed whole up to this). */
-const KEY_REGION = 0x10000;
-const KEY_SAMPLES = 64;
-const KEY_SAMPLE = 0x1000;
-
 /**
- * A stable library key. Hashing a whole 512 MB ROM is slow on phones, so this
- * hashes the header, the size, the start of both CPU binaries and the file
- * tables (which change when a patch resizes any file), and 64 slices spread
- * over the ROM, so ROM hacks that keep the header still get their own key.
+ * The library key: a hash of the whole ROM, so ROM hacks and randomized ROMs
+ * (which keep the header and size) get their own entry, save and states.
+ * Playing reads the whole ROM into memory anyway, so hashing it costs no more.
  */
-export async function ndsKeyFor(file: Blob, head: Uint8Array): Promise<string> {
-  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
-  const ranges: [number, number][] = [];
-  // ARM9, ARM7, file name table, file allocation table: (offset, size) pairs.
-  for (const at of [0x20, 0x30, 0x40, 0x48]) {
-    const off = dv.getUint32(at, true);
-    const len = dv.getUint32(at + (at < 0x40 ? 0x0c : 4), true);
-    if (off < file.size) ranges.push([off, Math.min(len, KEY_REGION)]);
-  }
-  for (let i = 0; i < KEY_SAMPLES; i++) ranges.push([Math.floor((file.size * i) / KEY_SAMPLES), KEY_SAMPLE]);
-  const parts = await Promise.all(ranges.map(([o, n]) => file.slice(o, o + n).arrayBuffer()));
-  const total = 0x164 + parts.reduce((n, p) => n + p.byteLength, 0);
-  const buf = new Uint8Array(total);
-  buf.set(head.subarray(0, 0x160));
-  new DataView(buf.buffer).setUint32(0x160, file.size, true);
-  let o = 0x164;
-  for (const p of parts) {
-    buf.set(new Uint8Array(p), o);
-    o += p.byteLength;
-  }
-  const d = await crypto.subtle.digest('SHA-1', buf);
+export async function ndsKeyFor(file: Blob): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-1', await file.arrayBuffer());
   return 'nds-' + Array.from(new Uint8Array(d).slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join('');
 }
