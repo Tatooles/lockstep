@@ -167,6 +167,7 @@ export class Nds {
 
   reset(): void {
     this.x.reset();
+    this.views();
   }
 
   discardAudio(): void {
@@ -210,5 +211,10 @@ export class Nds {
     this.views();
     new Uint8Array(x.memory.buffer, ptr, size).set(state.subarray(STATE_HEADER));
     x.load_state();
+    // The state may have been taken mid-touch; the pen follows the pointer, not the state.
+    this.setTouch(false);
+    // The state's flash goes to storage only when the game next saves, so loading
+    // an older state never overwrites a newer in-game save by itself.
+    x.save_dirty();
   }
 }

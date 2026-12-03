@@ -1,7 +1,5 @@
-// The two 2D engines (A at 0x04000000, B at 0x04001000) and the 3D engine's
-// register interface. 3D isn't rendered yet: the geometry FIFO always reports
-// empty and idle so games never wait on it, and engine A's BG0 is transparent
-// when it is set to show 3D.
+// The two 2D engines (A at 0x04000000, B at 0x04001000). Engine A's BG0 can
+// show the 3D engine's output (gx.rs, r3d.rs), blended by its per-pixel alpha.
 //
 // Each visible line is drawn at the start of its HBlank: backgrounds and
 // sprites into line buffers, then layers are composited by priority (top two

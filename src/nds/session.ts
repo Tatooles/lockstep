@@ -54,9 +54,6 @@ const FRAME_MS = 1000 / NDS_FPS;
 const TRACK_EVERY = 4;
 const BUDGET_MS = 13;
 const VSYNC_TOLERANCE = 0.02;
-/** Speeds offered on DS (frames are much costlier than on Game Boy). */
-export const DS_SPEEDS = SPEEDS;
-
 export class NdsSession {
   readonly nds: Nds;
   readonly rom: RomRecord;
@@ -92,6 +89,8 @@ export class NdsSession {
   private vsyncMs = 0;
   private clockAt = 0;
   private repel = false;
+  /** Whether the cartridge save holds anything (a game that has never saved exports nothing useful). */
+  private saved = false;
 
   private view: SessionView;
   private listeners = new Set<() => void>();
@@ -106,7 +105,10 @@ export class NdsSession {
   private constructor(rom: RomRecord, romData: Uint8Array, sav: Uint8Array | undefined, nds: Nds) {
     this.rom = rom;
     this.nds = nds;
-    if (sav && sav.length >= nds.save.length) nds.save.set(sav.subarray(0, nds.save.length));
+    if (sav && sav.length >= nds.save.length) {
+      nds.save.set(sav.subarray(0, nds.save.length));
+      this.saved = nds.save.some((b) => b !== 0xff);
+    }
     this.tracking = trackingFactory?.(romData) ?? null;
     this.data = this.tracking?.data ?? null;
     this.tracker = new Tracker(this.data, rom.key, this.data?.readMilestones() ?? [], () => this.publish(), { wildStartDelay: 2 });
@@ -139,6 +141,11 @@ export class NdsSession {
       }
     }
     await s.tracker.restore();
+    // The game may have been removed from the library while it was loading.
+    if (!(await db.getKv(`romdata:${rom.key}`))) {
+      await s.destroy();
+      throw new Error('That game is no longer on this device.');
+    }
     await db.putRom({ ...rom, data: new Uint8Array(0), version: s.data?.version ?? rom.version, lastPlayedAt: Date.now() });
     s.start();
     return s;
@@ -180,8 +187,10 @@ export class NdsSession {
       this.canvasEl.removeEventListener('pointermove', this.onPointer);
       this.canvasEl.removeEventListener('pointerup', this.onPointerUp);
       this.canvasEl.removeEventListener('pointercancel', this.onPointerUp);
+      this.canvasEl.removeEventListener('lostpointercapture', this.onPointerUp);
     }
     this.canvasEl = canvas;
+    this.releaseTouch();
     if (!canvas) {
       this.canvas = null;
       return;
@@ -193,6 +202,7 @@ export class NdsSession {
     canvas.addEventListener('pointermove', this.onPointer);
     canvas.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener('pointercancel', this.onPointerUp);
+    canvas.addEventListener('lostpointercapture', this.onPointerUp);
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
     this.canvas = ctx;
@@ -232,9 +242,13 @@ export class NdsSession {
 
   private onPointerUp = (e: PointerEvent): void => {
     if (this.touchPointer !== e.pointerId) return;
+    this.releaseTouch();
+  };
+
+  private releaseTouch(): void {
     this.touchPointer = null;
     this.nds.setTouch(false);
-  };
+  }
 
   private present(): void {
     if (!this.canvas || !this.image) return;
@@ -430,7 +444,10 @@ export class NdsSession {
 
   setPaused(p: boolean): void {
     this.paused = p;
-    if (p) this.clearAudio();
+    if (p) {
+      this.clearAudio();
+      this.releaseTouch();
+    }
     this.last = performance.now();
     this.acc = 0;
     this.publish();
@@ -485,6 +502,8 @@ export class NdsSession {
     if (!this.canUseStates()) throw new Error('Save states are disabled for this run');
     const rec = await db.getState<Uint8Array>(this.rom.key, slot);
     if (!rec) return false;
+    // Keep a pending in-game save before the state replaces it in memory.
+    await this.persistSave();
     this.nds.loadState(rec.state);
     this.nds.setTime(new Date());
     this.tracker.resync();
@@ -501,6 +520,7 @@ export class NdsSession {
   private async persistSave(): Promise<void> {
     const n = this.nds;
     if (!n.saveDirty) return;
+    this.saved = true;
     await db.putSram(this.rom.key, n.save.slice());
   }
 
@@ -522,6 +542,7 @@ export class NdsSession {
   private handleHide(): void {
     this.hidden = true;
     this.audio.suspend();
+    this.releaseTouch();
     void this.flush();
   }
 
@@ -534,7 +555,7 @@ export class NdsSession {
   }
 
   get hasSave(): boolean {
-    return true;
+    return this.saved;
   }
 
   exportSave(): Blob {
@@ -543,10 +564,10 @@ export class NdsSession {
 
   async importSave(data: Uint8Array): Promise<void> {
     const len = this.nds.save.length;
-    // Other emulators' .sav files may be smaller (other save chips) or carry footers.
-    if (data.length < 0x2000) throw new Error(`Save file is ${data.length} bytes; expected ${len}`);
-    this.nds.save.fill(0xff);
-    this.nds.save.set(data.subarray(0, Math.min(len, data.length)));
+    // Other emulators' .sav files may carry a footer after the flash contents.
+    if (data.length < len) throw new Error(`Save file is ${data.length} bytes; expected ${len}`);
+    this.nds.save.set(data.subarray(0, len));
+    this.saved = true;
     await db.putSram(this.rom.key, this.nds.save.slice());
     await db.deleteState(this.rom.key, 'resume');
     this.reset();

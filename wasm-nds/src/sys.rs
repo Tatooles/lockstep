@@ -1088,27 +1088,41 @@ impl Sys {
         }
     }
 
+    /// Byte writes to the cartridge registers, which live in `cart` rather than IO RAM.
+    fn cart_write8(&mut self, cpu: usize, a: u32, v: u8) -> bool {
+        if !(0x1A0..=0x1AF).contains(&a) {
+            return false;
+        }
+        if self.cart_owner() != cpu {
+            return true;
+        }
+        match a {
+            0x1A0 | 0x1A1 => {
+                let sh = (a & 1) * 8;
+                self.cart.auxspicnt = (self.cart.auxspicnt & !(0xFF << sh)) | ((v as u16) << sh);
+            }
+            0x1A2 => self.auxspi_write(v),
+            0x1A4..=0x1A7 => {
+                let sh = (a & 3) * 8;
+                let c = (self.cart.romctrl & !(0xFF << sh)) | ((v as u32) << sh);
+                let half = a & 2;
+                self.io_common_write16(cpu, 0x1A4 | half, (c >> (half * 8)) as u16);
+            }
+            0x1A8..=0x1AF => self.cart.cmd[(a - 0x1A8) as usize] = v,
+            _ => {}
+        }
+        true
+    }
+
     pub fn io9_write8(&mut self, addr: u32, v: u8) {
         let a = addr & 0xFF_FFFF;
+        if self.cart_write8(ARM9, a, v) {
+            return;
+        }
         match a {
             0x240..=0x246 => self.vram.write_cnt((a - 0x240) as usize, v),
             0x247 => self.wramcnt = v & 3,
             0x248 | 0x249 => self.vram.write_cnt((a - 0x241) as usize, v),
-            0x1A1 => {
-                if self.cart_owner() == ARM9 {
-                    self.cart.auxspicnt = (self.cart.auxspicnt & 0xFF) | ((v as u16) << 8);
-                }
-            }
-            0x1A2 => {
-                if self.cart_owner() == ARM9 {
-                    self.auxspi_write(v);
-                }
-            }
-            0x1A8..=0x1AF => {
-                if self.cart_owner() == ARM9 {
-                    self.cart.cmd[(a - 0x1A8) as usize] = v;
-                }
-            }
             0x214..=0x217 => {
                 self.if_[ARM9] &= !((v as u32) << ((a - 0x214) * 8));
                 self.update_irq(ARM9);
@@ -1237,6 +1251,9 @@ impl Sys {
 
     pub fn io7_write8(&mut self, addr: u32, v: u8) {
         let a = addr & 0xFF_FFFF;
+        if self.cart_write8(ARM7, a, v) {
+            return;
+        }
         match a {
             0x138 => self.rtc.write(v),
             0x1C2 => self.spi_write(v),
@@ -1435,14 +1452,7 @@ impl Sys {
 
     fn sqrt_run(&mut self) {
         let v = if self.sqrtcnt & 1 != 0 { self.sqrt_param } else { self.sqrt_param as u32 as u64 };
-        let mut r = (v as f64).sqrt() as u64;
-        while r * r > v {
-            r -= 1;
-        }
-        while (r + 1) * (r + 1) <= v {
-            r += 1;
-        }
-        self.sqrt_result = r as u32;
+        self.sqrt_result = v.isqrt() as u32;
     }
 
     // ---- keys ----

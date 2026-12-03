@@ -90,11 +90,11 @@ impl Sys {
             }
             0x0E => {
                 let (init, addr, len) = (r[0] as u16, r[1], r[2]);
-                let mut buf = Vec::with_capacity(len as usize);
+                let mut crc = init;
                 for i in 0..len {
-                    buf.push(self.read8(c, addr + i) as u8);
+                    crc = crate::spi::crc16(crc, &[self.read8(c, addr + i) as u8]);
                 }
-                cpu.r[0] = crate::spi::crc16(init, &buf) as u32;
+                cpu.r[0] = crc as u32;
             }
             0x0F => r[0] = 0,
             0x10 => {

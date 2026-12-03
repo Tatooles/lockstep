@@ -41,11 +41,37 @@ export function parseNdsHeader(head: Uint8Array): NdsHeader {
   return { title: ascii(head, 0, 12), code: ascii(head, 12, 16), version: head[0x1e] };
 }
 
-/** A stable library key from the header (hashing a 512 MB ROM is slow on phones). */
-export async function ndsKeyFor(head: Uint8Array, size: number): Promise<string> {
-  const buf = new Uint8Array(0x164);
+/** Bytes hashed from each sampled region (the code binaries and file tables are hashed whole up to this). */
+const KEY_REGION = 0x10000;
+const KEY_SAMPLES = 64;
+const KEY_SAMPLE = 0x1000;
+
+/**
+ * A stable library key. Hashing a whole 512 MB ROM is slow on phones, so this
+ * hashes the header, the size, the start of both CPU binaries and the file
+ * tables (which change when a patch resizes any file), and 64 slices spread
+ * over the ROM, so ROM hacks that keep the header still get their own key.
+ */
+export async function ndsKeyFor(file: Blob, head: Uint8Array): Promise<string> {
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const ranges: [number, number][] = [];
+  // ARM9, ARM7, file name table, file allocation table: (offset, size) pairs.
+  for (const at of [0x20, 0x30, 0x40, 0x48]) {
+    const off = dv.getUint32(at, true);
+    const len = dv.getUint32(at + (at < 0x40 ? 0x0c : 4), true);
+    if (off < file.size) ranges.push([off, Math.min(len, KEY_REGION)]);
+  }
+  for (let i = 0; i < KEY_SAMPLES; i++) ranges.push([Math.floor((file.size * i) / KEY_SAMPLES), KEY_SAMPLE]);
+  const parts = await Promise.all(ranges.map(([o, n]) => file.slice(o, o + n).arrayBuffer()));
+  const total = 0x164 + parts.reduce((n, p) => n + p.byteLength, 0);
+  const buf = new Uint8Array(total);
   buf.set(head.subarray(0, 0x160));
-  new DataView(buf.buffer).setUint32(0x160, size, true);
+  new DataView(buf.buffer).setUint32(0x160, file.size, true);
+  let o = 0x164;
+  for (const p of parts) {
+    buf.set(new Uint8Array(p), o);
+    o += p.byteLength;
+  }
   const d = await crypto.subtle.digest('SHA-1', buf);
   return 'nds-' + Array.from(new Uint8Array(d).slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join('');
 }

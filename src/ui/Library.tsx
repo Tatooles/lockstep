@@ -92,9 +92,21 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
       return;
     }
     const header = parseNdsHeader(head);
-    const key = await ndsKeyFor(head, file.size);
+    const key = await ndsKeyFor(file, head);
     // The ROM goes in its own entry so listing the library never loads it.
-    await db.putKv(`romdata:${key}`, file);
+    try {
+      await db.putKv(`romdata:${key}`, file);
+    } catch (err) {
+      // iOS WebKit can refuse to store a File from an input; storing its bytes works.
+      console.warn('Storing the ROM file failed; storing its bytes instead', err);
+      try {
+        await db.putKv(`romdata:${key}`, new Uint8Array(await file.arrayBuffer()));
+      } catch (err2) {
+        console.warn(err2);
+        setMsg(storageMessage(err2));
+        return;
+      }
+    }
     const rec: RomRecord = {
       key,
       name: file.name.replace(/\.(nds|srl|bin)$/i, ''),
@@ -106,13 +118,29 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
       lastPlayedAt: Date.now(),
       data: new Uint8Array(0),
     };
-    await save(rec);
+    try {
+      await save(rec);
+    } catch (err) {
+      await db.deleteKv(`romdata:${key}`).catch(() => {});
+      throw err;
+    }
     onOpen(rec);
   };
 
   const addFile = async (file: File) => {
     setMsg(null);
-    if (/\.(nds|srl)$/i.test(file.name) || isNdsRom(new Uint8Array(await file.slice(0, 0x200).arrayBuffer()))) {
+    try {
+      await addFileOrThrow(file);
+    } catch (err) {
+      console.warn('Adding a game failed', err);
+      setMsg(storageMessage(err));
+    }
+  };
+
+  const addFileOrThrow = async (file: File) => {
+    // An explicit Game Boy or GBA extension wins over the DS header check.
+    const gbOrGba = /\.(gba|agb|gb|gbc)$/i.test(file.name);
+    if (/\.(nds|srl)$/i.test(file.name) || (!gbOrGba && isNdsRom(new Uint8Array(await file.slice(0, 0x200).arrayBuffer())))) {
       await addNds(file);
       return;
     }
@@ -222,4 +250,10 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
       </p>
     </main>
   );
+}
+
+/** A readable message for a failed import (storage full, or the browser refused). */
+function storageMessage(err: unknown): string {
+  if (err instanceof DOMException && err.name === 'QuotaExceededError') return 'There isn’t enough storage space on this device for that game.';
+  return 'That game could not be added.';
 }

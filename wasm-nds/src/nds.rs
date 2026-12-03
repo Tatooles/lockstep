@@ -34,8 +34,10 @@ impl Nds {
 
     /// Power on with a ROM in memory (`rom` non-null) or served by the host.
     pub fn power_on(&mut self, rom: *const u8, rom_len: u32) {
-        let save = self.sys.cart.save;
+        // Keep the cartridge save (and whether it still needs persisting) across power cycles.
         let had_save = self.sys.rom_len != 0;
+        let save: Option<Box<[u8]>> = had_save.then(|| self.sys.cart.save.to_vec().into_boxed_slice());
+        let save_dirty = self.sys.cart.save_dirty;
         unsafe {
             core::ptr::write_bytes(&mut self.sys as *mut Sys, 0, 1);
         }
@@ -53,8 +55,9 @@ impl Nds {
         s.rtc.reset();
         s.rtc.secs = 24 * 365 * 86400; // until the host sets the clock
         s.cart_init();
-        if had_save {
-            s.cart.save = save;
+        if let Some(save) = save {
+            s.cart.save.copy_from_slice(&save);
+            s.cart.save_dirty = save_dirty;
         }
         s.keys = 0x3FF;
         s.extkeys = 0x7F;
