@@ -4,7 +4,7 @@
 
 import { effOf, type BattleInfo, type DamageRow } from '../run/battle.ts';
 import type { BattleExtras, Snapshot, Stats } from '../run/events.ts';
-import { battleSpeed4, calcDamage4, STAGE, type Battler4 } from './damage.ts';
+import { battleSpeed4, calcDamage4, resolve, STAGE, type Battler4 } from './damage.ts';
 import type { Gen4Data } from './rom.ts';
 
 const STAGE_LABELS: [number, string][] = [
@@ -60,7 +60,8 @@ export function gen4Battle(data: Gen4Data, snap: Snapshot): BattleInfo | null {
       .filter((id) => id > 0 && data.moves[id])
       .map((id) => {
         const mv = data.moves[id];
-        return { move: id, name: mv.name, type: mv.type, result: calcDamage4(mv, att, def) };
+        // Hidden Power shows the type it really has.
+        return { move: id, name: mv.name, type: resolve(mv, att).type, result: calcDamage4(mv, att, def) };
       });
 
   const facts: string[] = [];
@@ -88,7 +89,7 @@ export function gen4Battle(data: Gen4Data, snap: Snapshot): BattleInfo | null {
       note:
         'Ranges count stat changes, the physical/special split, common abilities and held items; not weather, Reflect or Light Screen. ' +
         (myStages ? `${myName}: ${myStages}. ` : '') +
-        (mySpeed > foeSpeed ? `${myName} moves first.` : mySpeed < foeSpeed ? `${foeName} moves first.` : 'Speed tie.') +
+        (mySpeed > foeSpeed ? `${myName} is faster.` : mySpeed < foeSpeed ? `${foeName} is faster.` : 'Speed tie.') +
         (snap.field?.double ? ' Double battle: only the first foe is shown.' : ''),
     };
   }

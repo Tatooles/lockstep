@@ -9,6 +9,8 @@ import { hiddenPower } from '../gen3/damage.ts';
 export const STATUS = { SLEEP: 7, POISON: 1 << 3, BURN: 1 << 4, FREEZE: 1 << 5, PARALYSIS: 1 << 6, TOXIC: 1 << 7 } as const;
 /** Stat stage indexes (−6…+6): HP (unused), Atk, Def, Spe, SpA, SpD, accuracy, evasion. */
 export const STAGE = { ATK: 1, DEF: 2, SPE: 3, SPA: 4, SPD: 5, ACC: 6, EVA: 7 } as const;
+/** The ??? type: nothing is super effective or resisted against it. */
+const MYSTERY = 9;
 const T = {
   NORMAL: 0, FIGHTING: 1, FLYING: 2, POISON: 3, GROUND: 4, ROCK: 5, BUG: 6, GHOST: 7, STEEL: 8,
   FIRE: 10, WATER: 11, GRASS: 12, ELECTRIC: 13, PSYCHIC: 14, ICE: 15, DRAGON: 16, DARK: 17,
@@ -111,7 +113,7 @@ const DOUBLE = new Set(['doublekick', 'bonemerang', 'twineedle', 'doublehit']);
 const FLAIL_POWER: [number, number][] = [[1, 200], [5, 150], [12, 100], [21, 80], [42, 40], [64, 20]];
 
 /** A move's type and power as the battle works them out. */
-function resolve(move: Move4, att: Battler4): { type: number; power: number } {
+export function resolve(move: Move4, att: Battler4): { type: number; power: number } {
   const n = norm(move.name);
   let { type, power } = move;
   if (n === 'hiddenpower') ({ type, power } = hiddenPower(att.ivs));
@@ -151,7 +153,8 @@ export function calcDamage4(move: Move4, att: Battler4, def: Battler4): DamageRe
   let eff = struggle ? 1 : typeMultiplier(type, def.types);
   // Scrappy lets Normal and Fighting moves hit Ghosts.
   if (eff === 0 && norm(att.ability) === 'scrappy' && (type === T.NORMAL || type === T.FIGHTING) && has(def, T.GHOST)) {
-    eff = typeMultiplier(type, def.types.map((t) => (t === T.GHOST ? T.NORMAL : t)) as [number, number]);
+    // Ghost counts as neutral (the ??? type) for it, not as Normal.
+    eff = typeMultiplier(type, def.types.map((t) => (t === T.GHOST ? MYSTERY : t)) as [number, number]);
   }
   const blocked = struggle ? null : blockedBy(type, eff, att, def);
   if (blocked) return immune(eff, blocked);
@@ -198,7 +201,7 @@ export function calcDamage4(move: Move4, att: Battler4, def: Battler4): DamageRe
   if (pinch && ((type === T.GRASS && aAb === 'overgrow') || (type === T.FIRE && aAb === 'blaze') || (type === T.WATER && aAb === 'torrent') || (type === T.BUG && aAb === 'swarm'))) pow = Math.floor(pow * 1.5);
   if (dAb === 'thickfat' && (type === T.FIRE || type === T.ICE)) pow = Math.floor(pow / 2);
   if (dAb === 'heatproof' && type === T.FIRE) pow = Math.floor(pow / 2);
-  if (aAb === 'ironfist' && /punch/.test(n)) pow = Math.floor(pow * 1.2);
+  if (aAb === 'ironfist' && /punch/.test(n) && n !== 'suckerpunch') pow = Math.floor(pow * 1.2);
 
   const hit = (crit: boolean): [number, number] => {
     let a = physical ? att.atk : att.spa;
@@ -213,6 +216,8 @@ export function calcDamage4(move: Move4, att: Battler4, def: Battler4): DamageRe
       if (aAb === 'guts' && att.status) a = Math.floor(a * 1.5);
       if (aItem === 'choiceband') a = Math.floor(a * 1.5);
       if (dAb === 'marvelscale' && def.status) d = Math.floor(d * 1.5);
+      // Through Gen 4, Selfdestruct and Explosion halve the target's Defense.
+      if (n === 'selfdestruct' || n === 'explosion') d = Math.max(1, Math.floor(d / 2));
     } else if (aItem === 'choicespecs') a = Math.floor(a * 1.5);
     let dmg = Math.floor(Math.floor((Math.floor((2 * att.level) / 5) + 2) * pow * a / Math.max(1, d)) / 50);
     if (physical && att.status & STATUS.BURN && aAb !== 'guts') dmg = Math.floor(dmg / 2);

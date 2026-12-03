@@ -724,7 +724,9 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
           <Toggle label="Dupes clause" hint="Skip first encounters you already own the evolution line of." checked={run.rules.dupesClause} onChange={(v) => setRule('dupesClause', v)} />
           <Toggle label="Gifts use the area" hint="Eevee, Lapras, fossils and other gifts count as that area's encounter." checked={run.rules.giftsCount} onChange={(v) => setRule('giftsCount', v)} />
           <Toggle label="Level caps" hint="Warn when your team is above the next leader's strongest Pokémon." checked={run.rules.levelCaps} onChange={(v) => setRule('levelCaps', v)} />
-          <Toggle label="Force Set battle style" hint="No free switch after knocking out a foe." checked={run.rules.forceSetMode} onChange={(v) => setRule('forceSetMode', v)} />
+          {session.system !== 'nds' && (
+            <Toggle label="Force Set battle style" hint="No free switch after knocking out a foe." checked={run.rules.forceSetMode} onChange={(v) => setRule('forceSetMode', v)} />
+          )}
           <Toggle label="Wait for Poké Balls" hint="Wild battles only count as encounters once you've had Poké Balls." checked={run.rules.waitForBalls} onChange={(v) => setRule('waitForBalls', v)} />
           <Toggle label="No items in battle" hint="Flag healing and other items used mid-battle. Poké Balls are fine." checked={!!run.rules.noBattleItems} onChange={(v) => setRule('noBattleItems', v)} />
           <Toggle label="No save states" hint="Hardcore: only the in-game save. Resuming after closing the app still works." checked={run.rules.noSaveStates} onChange={(v) => setRule('noSaveStates', v)} />
@@ -756,8 +758,7 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
         </>
       )}
 
-      {/* Endless Repel isn't wired up for DS games yet. */}
-      {session.data && session.system !== 'nds' && (
+      {session.data && (
         <>
           <h3>Game helpers</h3>
           <Toggle

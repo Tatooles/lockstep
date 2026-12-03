@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { calcDamage4, type Battler4, type Move4 } from './damage.ts';
-import { Gen4Reader } from './reader.ts';
+import { EventDiffer, type Snapshot } from '../run/events.ts';
+import { endlessRepel, Gen4Reader } from './reader.ts';
 import { expForLevel, type Gen4Data } from './rom.ts';
 import { decodeName } from './text.ts';
 
 const NORMAL = 0;
 const FLYING = 2;
 const GROUND = 4;
+const FIGHTING = 1;
+const POISON = 3;
 const GHOST = 7;
 const WATER = 11;
 
@@ -66,6 +69,24 @@ describe('Gen 4 damage', () => {
     expect(calcDamage4(move('Tackle', NORMAL, 35, 0), totodile, mon({ types: [GHOST, GHOST] })).kind).toBe('immune');
     expect(calcDamage4(move('Mud-Slap', GROUND, 20, 1), totodile, mon({ ability: 'Levitate' })).kind).toBe('immune');
     expect(calcDamage4(move('Tackle', NORMAL, 35, 0), mon({ ability: 'Scrappy' }), mon({ types: [GHOST, GHOST] })).kind).toBe('damage');
+  });
+
+  it('Scrappy treats Ghost as neutral, not as Normal', () => {
+    const scrappy = mon({ ability: 'Scrappy' });
+    const kick = move('Brick Break', FIGHTING, 75, 0);
+    const vsGhost = calcDamage4(kick, scrappy, mon({ types: [GHOST, GHOST] }));
+    const vsNormal = calcDamage4(kick, scrappy, mon({ types: [NORMAL, NORMAL] }));
+    const vsGengar = calcDamage4(kick, scrappy, mon({ types: [GHOST, POISON] }));
+    expect(vsGhost.effectiveness).toBe(1);
+    expect(vsNormal.effectiveness).toBe(2);
+    expect(vsGengar.effectiveness).toBe(0.5);
+  });
+
+  it('halves Defense for Selfdestruct and Explosion', () => {
+    const geodude = mon({ atk: 20 });
+    const plain = calcDamage4(move('Strength', NORMAL, 200, 0), geodude, totodile);
+    const boom = calcDamage4(move('Selfdestruct', NORMAL, 200, 0), geodude, totodile);
+    expect(boom.max).toBeGreaterThan(plain.max * 1.8);
   });
 
   it('gives fixed damage for Seismic Toss', () => {
@@ -160,20 +181,25 @@ describe('Gen 4 RAM reader', () => {
     expect(new Gen4Reader(fakeData('heartgold')).decodeBytes(b, true)).toBe('bad');
   });
 
-  it('finds SoulSilver’s save pointer near HeartGold’s', () => {
+  const at = (a: number) => a - 0x02000000;
+  const save = 0x02200000;
+  const general = save + 0xcff0;
+  /** HeartGold-shaped RAM with the save pointer `shift` bytes from HeartGold's. */
+  const hgRam = (shift: number) => {
     const ram = new Uint8Array(0x400000);
     const v = new DataView(ram.buffer);
-    const at = (a: number) => a - 0x02000000;
-    const save = 0x02200000;
-    v.setUint32(at(0x0211186c + 0x24), save, true); // 0x24 past HeartGold's address
-    const general = save + 0xcff0;
+    v.setUint32(at(0x0211186c + shift), save, true);
     encodeName('Lyra', 8).forEach((c, i) => v.setUint16(at(general + 0x64 + i * 2), c, true));
     v.setUint32(at(general + 0x64 + 0x14), 3000, true);
     v.setUint32(at(general + 0x90), 6, true);
     v.setUint32(at(general + 0x94), 1, true);
     ram.set(encodeMon(pid, otId), at(general + 0x98));
     v.setUint32(at(general + 0x1234), 33, true);
+    return ram;
+  };
 
+  it('finds SoulSilver’s save pointer near HeartGold’s', () => {
+    const ram = hgRam(0x24);
     const reader = new Gen4Reader(fakeData('soulsilver'));
     expect(reader.read(new Uint8Array(0x400000)).valid).toBe(false);
     const s = reader.read(ram);
@@ -181,5 +207,46 @@ describe('Gen 4 RAM reader', () => {
     expect(s.party.map((m) => m.nickname)).toEqual(['Gator']);
     // HeartGold itself trusts its measured address.
     expect(new Gen4Reader(fakeData('heartgold')).read(ram).valid).toBe(false);
+  });
+});
+
+describe('Gen 4 Endless Repel', () => {
+  it('keeps the counter up, leaves the next byte alone and clears only what it set', () => {
+    const ram = new Uint8Array(0x400000);
+    const v = new DataView(ram.buffer);
+    const save = 0x02200000;
+    const general = save + 0xcff0;
+    v.setUint32(0x0211186c - 0x02000000, save, true);
+    [0x012b, 0xffff].forEach((c, i) => v.setUint16(general + 0x64 + i * 2 - 0x02000000, c, true));
+    v.setUint32(general + 0x90 - 0x02000000, 6, true);
+    const counter = general + 0x6909; // odd: the high byte of a 16-bit word
+    ram[counter - 1 - 0x02000000] = 0x5a;
+    const poke16 = (a: number, x: number) => v.setUint16(a - 0x02000000, x, true);
+
+    const repel = endlessRepel(new Gen4Reader(fakeData('heartgold')));
+    repel(ram, poke16, false);
+    expect(ram[counter - 0x02000000]).toBe(0);
+    ram[counter - 0x02000000] = 30; // a Repel the player used
+    repel(ram, poke16, false);
+    expect(ram[counter - 0x02000000]).toBe(30);
+    repel(ram, poke16, true);
+    expect(ram[counter - 0x02000000]).toBe(250);
+    expect(ram[counter - 1 - 0x02000000]).toBe(0x5a);
+    repel(ram, poke16, false);
+    expect(ram[counter - 0x02000000]).toBe(0);
+    expect(ram[counter - 1 - 0x02000000]).toBe(0x5a);
+  });
+});
+
+describe('Gen 4 badges', () => {
+  it('reports Kanto badges (bits 8–15) in HeartGold/SoulSilver', () => {
+    const base: Snapshot = {
+      valid: true, mapId: 1, inBattle: 0, battleType: 0, badges: 0xff, playerName: 'Lyra', playerId: 1, money: 0,
+      party: [], box: [], boxNum: 1, enemy: null, activeSlot: 0, activeHp: null, battleMon: null, playSeconds: 0, bag: {}, x: 0, y: 0,
+    };
+    const differ = new EventDiffer({ wildStartDelay: 1 });
+    differ.update(base);
+    const ev = differ.update({ ...base, badges: 0x1ff });
+    expect(ev.filter((e) => e.type === 'badge')).toEqual([{ type: 'badge', index: 8 }]);
   });
 });

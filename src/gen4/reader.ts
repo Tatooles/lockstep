@@ -22,6 +22,8 @@ interface Layout {
   bag: [number, number];
   /** Current map id, warp, x and z (32 bits each). */
   location: number;
+  /** The repel step counter: one byte in the general block (measured by using a Repel). */
+  repel: number;
   /** The PC: the first box, the bytes from one box to the next, and the current box number. */
   boxes: number;
   boxStride: number;
@@ -29,10 +31,11 @@ interface Layout {
   /** Battles: a word that's set only while one runs (0 if the game has none: then a valid setup is the signal), and the current screen's data pointer. */
   battleFlag: number;
   appData: number;
-  /** BattleSystem fields: battle type, battle context, party copies. */
+  /** BattleSystem fields: battle type, battle context, party copies, bag copy. */
   sysType: number;
   sysCtx: number;
   sysParties: number;
+  sysBag: number;
   /** The battle setup (trainer ids and names): a pointer, then offsets to follow from it. */
   setupPath: number[];
   /** BattleContext offset of the battlers. */
@@ -43,9 +46,9 @@ const LAYOUTS: Partial<Record<Gen4Family, Layout>> = {
   // Verified in Platinum (US): new game through the first rival battle.
   pt: {
     verified: 'platinum',
-    base: 0x02101d2c, general: 0xcff4, trainer: 0x68, party: 0xa0, bag: [0x630, 0xda0], location: 0x1280,
+    base: 0x02101d2c, general: 0xcff4, trainer: 0x68, party: 0xa0, bag: [0x630, 0xda0], location: 0x1280, repel: 0x8073,
     boxes: 0xcf30, boxStride: 30 * 136, currentBox: 0xcf2c,
-    battleFlag: 0x02101de8, appData: 0x021bf680, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, ctxMons: 0x2d40,
+    battleFlag: 0x02101de8, appData: 0x021bf680, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, sysBag: 0x58, ctxMons: 0x2d40,
     // Field system -> battle task -> its setup.
     setupPath: [0x02101dec, 0x34c, 0x38],
   },
@@ -53,9 +56,9 @@ const LAYOUTS: Partial<Record<Gen4Family, Layout>> = {
   // shares the code, so it uses these with its own save pointer.
   hgss: {
     verified: 'heartgold',
-    base: 0x0211186c, general: 0xcff0, trainer: 0x64, party: 0x98, bag: [0x644, 0xddc], location: 0x1234,
+    base: 0x0211186c, general: 0xcff0, trainer: 0x64, party: 0x98, bag: [0x644, 0xddc], location: 0x1234, repel: 0x6909,
     boxes: 0xf700, boxStride: 0x1000, currentBox: 0x21700,
-    battleFlag: 0, appData: 0x021d1110, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, ctxMons: 0x2d40,
+    battleFlag: 0, appData: 0x021d1110, sysType: 0x2c, sysCtx: 0x30, sysParties: 0x68, sysBag: 0x58, ctxMons: 0x2d40,
     setupPath: [0x020f7290, 0x18, 0x38],
   },
 };
@@ -65,6 +68,12 @@ export function hasLayout(family: Gen4Family): boolean {
 }
 
 const MON = 136;
+/**
+ * Most reads (one per 4 frames, so about a minute) to wait after a battle for its
+ * results to reach the save. They land once you've named a catch, so this only
+ * bounds a copy-back that somehow put back identical values.
+ */
+const SETTLE_READS = 900;
 const PARTY_MON = 236;
 const BOXES = 18;
 const BOX_SIZE = 30;
@@ -100,6 +109,11 @@ export class Gen4Reader {
   private readonly blocks = new Uint8Array(128);
   private readonly stats = new Uint8Array(100);
   private boxCache: { raw: Uint8Array; mon: MonData | null }[] = [];
+  /**
+   * Set while a battle has changed your party or bag: the save as it stood, so
+   * that after the battle we wait for the results (and any catch) to land.
+   */
+  private pending: { save: string; mapId: number; reads: number } | null = null;
   private ram: Uint8Array = new Uint8Array(0);
 
   constructor(data: Gen4Data) {
@@ -115,7 +129,7 @@ export class Gen4Reader {
     const L = this.L;
     const ptr = this.u32(base);
     const general = ptr + L.general;
-    if (!this.ok(ptr) || !this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride))) return false;
+    if (ptr % 4 || !this.ok(ptr) || !this.ok(general, Math.max(L.currentBox + 4, L.boxes + BOXES * L.boxStride))) return false;
     return this.u32(general + L.party - 8) === 6 && this.u32(general + L.party - 4) <= 6 && !!decodeName(this.bytes(general + L.trainer, 16), 0, 8);
   }
 
@@ -286,7 +300,26 @@ export class Gen4Reader {
   }
 
   /** The battle in progress: its type, the foe and your Pokémon on the field. */
-  private battle(party: MonData[]): Pick<Snapshot, 'inBattle' | 'battleType' | 'enemy' | 'battleMon' | 'activeSlot' | 'activeHp' | 'field'> | null {
+  /** A party struct's Pokémon, or null if any slot fails its checksum. */
+  private partyAt(p: number): MonData[] | null {
+    const out: MonData[] = [];
+    const n = Math.min(6, this.u32(p + 4));
+    for (let i = 0; i < n; i++) {
+      const m = this.decodeBytes(this.bytes(p + 8 + i * PARTY_MON, PARTY_MON), true);
+      if (m === 'bad') return null;
+      if (m) out.push(m);
+    }
+    return out;
+  }
+
+  /**
+   * The battle in progress: its type, the foe and your Pokémon on the field.
+   * The battle works on copies of your party and bag, which reach the save only
+   * after it ends, so those copies stand in for them while it runs.
+   */
+  private battle(
+    saveParty: MonData[],
+  ): (Pick<Snapshot, 'inBattle' | 'battleType' | 'enemy' | 'battleMon' | 'activeSlot' | 'activeHp' | 'field' | 'party'> & { bag: number | null }) | 'bad' | null {
     const L = this.L;
     // Platinum has a static in-battle flag; HGSS doesn't, so there a valid setup is the signal.
     if (L.battleFlag && (!this.ok(L.battleFlag) || !this.u32(L.battleFlag))) return null;
@@ -301,22 +334,24 @@ export class Gen4Reader {
     // The setup has the trainer's id and the name the battle shows (your rival's chosen name).
     let setup = this.u32(L.setupPath[0]);
     for (const off of L.setupPath.slice(1)) setup = this.ok(setup + off) ? this.u32(setup + off) : 0;
-    const setupOk = this.ok(setup, 0x80) && this.u32(setup) === battleType && this.isParty(this.u32(setup + 4));
-    if (!L.battleFlag && !setupOk) return null;
+    const setupOk =
+      this.ok(setup, 0x110) && this.u32(setup) === battleType && this.isParty(this.u32(setup + 4)) && this.isParty(this.u32(setup + 8));
+    if (!L.battleFlag) {
+      // Without a flag, also tie the setup to this battle system: the foe's lead must match.
+      if (!setupOk || this.u32(this.u32(setup + 8) + 8) !== this.u32(parties[1] + 8)) return null;
+    }
     const trainerNo = trainer && setupOk ? this.u32(setup + 0x1c) : 0;
 
+    const double = !!(battleType & BATTLE_TYPE.DOUBLES);
     const mons = ctx + L.ctxMons;
     const mine = this.battleMonAt(mons);
-    const foe = this.battleMonAt(mons + BM);
-    const foeParty = parties[1];
-    const foeCount = this.u32(foeParty + 4);
+    // Battlers 1 and 3 are the foes. In a double battle, once the first is down, follow the other.
+    const left = this.battleMonAt(mons + BM);
+    const right = double ? this.battleMonAt(mons + 3 * BM) : null;
+    const foe = right && left.hp === 0 && right.species > 0 && right.species < SPECIES_COUNT && right.hp > 0 ? right : left;
     // The foe on the field, or the lead of the foe's party before it's sent out.
-    let enemyMon: MonData | null = null;
-    for (let i = 0; i < foeCount; i++) {
-      const m = this.decodeBytes(this.bytes(foeParty + 8 + i * PARTY_MON, PARTY_MON), true);
-      if (m && m !== 'bad' && (m.dvs === foe.pid || !enemyMon)) enemyMon = m;
-      if (m && m !== 'bad' && m.dvs === foe.pid) break;
-    }
+    const foeMons = [...(this.partyAt(parties[1]) ?? []), ...(double && parties[3] !== parties[1] ? (this.partyAt(parties[3]) ?? []) : [])];
+    const enemyMon = foeMons.find((m) => m.dvs === foe.pid) ?? foeMons[0] ?? null;
     const live = foe.species > 0 && foe.species < SPECIES_COUNT && enemyMon?.dvs === foe.pid;
     let enemy: EnemyData | null = null;
     if (enemyMon || live) {
@@ -340,11 +375,20 @@ export class Gen4Reader {
           : { ability: enemyMon!.ability ?? 0, item: enemyMon!.item ?? 0, stages: [0, 0, 0, 0, 0, 0, 0, 0], status: enemyMon!.status, status2: 0, ivs: enemyMon!.ivs ?? 0, friendship: enemyMon!.friendship ?? 0 },
       };
     }
+    // Your party as the battle has it (HP, status, levels and catches update live). Not in
+    // scripted battles, where the Pokémon on your side may not be yours.
+    const copy = this.data.scriptedBattle(battleType) ? saveParty : this.partyAt(parties[0]);
+    if (!copy) return 'bad';
+    const party = copy;
+    // The battle's own bag (items used and balls thrown come off it as it runs).
+    const bagPtr = this.u32(sys + L.sysBag);
     const slot = party.findIndex((m) => m.dvs === mine.pid);
     const onField = slot >= 0 && mine.species === party[slot].species;
     return {
       inBattle: trainer ? 2 : 1,
       battleType,
+      party,
+      bag: this.ok(bagPtr, L.bag[1] - L.bag[0]) ? bagPtr : null,
       enemy,
       battleMon: onField ? { species: mine.species, level: mine.level, hp: mine.hp, maxHp: mine.maxHp, types: mine.types, moves: mine.moves, stats: mine.stats, extra: mine.extra } : null,
       activeSlot: Math.max(0, slot),
@@ -353,15 +397,23 @@ export class Gen4Reader {
     };
   }
 
-  private bag(general: number): Record<number, number> {
+  /** The bag's pockets, starting at `start` (in the save, or the battle's copy). */
+  private bag(start: number): Record<number, number> {
     const bag: Record<number, number> = {};
     const [from, to] = this.L.bag;
-    for (let a = general + from; a < general + to; a += 4) {
+    for (let a = start; a < start + to - from; a += 4) {
       const id = this.u16(a);
       const n = this.u16(a + 2);
       if (id && n) bag[id] = (bag[id] ?? 0) + n;
     }
     return bag;
+  }
+
+  /** Address of the repel step counter, or null until the save is in RAM. */
+  repelAddr(main: Uint8Array): number | null {
+    this.ram = main;
+    if ((!this.located && !this.locate()) || !this.saveAt(this.L.base)) return null;
+    return this.u32(this.L.base) + this.L.general + this.L.repel;
   }
 
   read(main: Uint8Array): Snapshot {
@@ -378,7 +430,7 @@ export class Gen4Reader {
     const tr = general + L.trainer;
     const playerName = decodeName(this.bytes(tr, 16), 0, 8);
     const count = this.u32(general + L.party - 4);
-    if (!playerName || count > 6) return empty;
+    if (!playerName || count > 6 || this.u32(general + L.party - 8) !== 6) return empty;
 
     const party: MonData[] = [];
     for (let i = 0; i < count; i++) {
@@ -387,19 +439,39 @@ export class Gen4Reader {
       if (m) party.push(m);
     }
 
+    const saveBag = this.bag(general + L.bag[0]);
     const b = this.battle(party);
+    if (b === 'bad') return empty;
+    // EXP and PP too, so a battle that was won or used moves shows even after a heal.
+    const sig = (ms: MonData[], bag: Record<number, number>) => JSON.stringify([ms.map((m) => [m.key, m.hp, m.status, m.level, m.exp, m.pp]), bag]);
+    const mapId = this.u32(general + L.location);
+    const save = sig(party, saveBag);
+    let shownParty = party;
+    let shownBag = saveBag;
+    if (b) {
+      shownParty = b.party;
+      if (b.bag !== null) shownBag = this.bag(b.bag);
+      // Nothing to wait for if the battle hasn't changed anything yet.
+      this.pending = sig(shownParty, shownBag) === save ? null : { save, mapId, reads: 0 };
+    } else if (this.pending) {
+      // The battle is over but its results (and a catch, which joins once named)
+      // haven't reached the save. Like Gen 1/3 while a catch is named, the game is
+      // unreadable until then, so the end of the battle and the catch arrive together.
+      if (this.pending.save === save && this.pending.mapId === mapId && ++this.pending.reads <= SETTLE_READS) return empty;
+      this.pending = null;
+    }
     let badges = this.u8(tr + 0x1a);
     if (this.data.gameFamily === 'hgss') badges |= this.u8(tr + 0x1f) << 8;
     return {
       valid: true,
-      mapId: this.u32(general + L.location),
+      mapId,
       inBattle: b?.inBattle ?? 0,
       battleType: b?.battleType ?? 0,
       badges,
       playerName,
       playerId: this.u32(tr + 0x10),
       money: this.u32(tr + 0x14),
-      party,
+      party: shownParty,
       box: this.readBox(general + L.boxes),
       boxNum: (this.u32(general + L.currentBox) % BOXES) + 1,
       enemy: b?.enemy ?? null,
@@ -407,10 +479,34 @@ export class Gen4Reader {
       activeHp: b?.activeHp ?? null,
       battleMon: b?.battleMon ?? null,
       playSeconds: this.u16(tr + 0x22) * 3600 + this.u8(tr + 0x24) * 60 + this.u8(tr + 0x25),
-      bag: this.bag(general),
+      bag: shownBag,
       x: this.u32(general + L.location + 8) | 0,
       y: this.u32(general + L.location + 12) | 0,
       field: b?.field,
     };
   }
+}
+
+/**
+ * Endless Repel: the game skips wild Pokémon weaker than your lead while the
+ * repel counter is above zero, so this keeps it up. Turning it off clears the
+ * counter only if this set it.
+ */
+export function endlessRepel(reader: Gen4Reader): (main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean) => void {
+  let applied = false;
+  return (main, poke16, on) => {
+    const a = reader.repelAddr(main);
+    if (a === null || (!on && !applied)) return;
+    const even = a & ~1;
+    const word = main[even - 0x02000000] | (main[even - 0x02000000 + 1] << 8);
+    const high = (a & 1) === 1;
+    const put = (v: number) => poke16(even, high ? (word & 0xff) | (v << 8) : (word & 0xff00) | v);
+    if (on) {
+      if ((high ? word >> 8 : word & 0xff) < 200) put(250);
+      applied = true;
+    } else {
+      put(0);
+      applied = false;
+    }
+  };
 }

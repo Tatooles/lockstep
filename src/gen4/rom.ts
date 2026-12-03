@@ -136,7 +136,7 @@ export interface TrainerInfo {
 }
 
 export interface WildGroup {
-  kind: 'land' | 'day' | 'night' | 'water' | 'rock' | 'old' | 'good' | 'super' | 'swarm';
+  kind: 'land' | 'morning' | 'day' | 'night' | 'water' | 'rock' | 'old' | 'good' | 'super';
   rate: number;
   slots: WildSlot[];
 }
@@ -150,6 +150,7 @@ const ROD_CHANCES: Record<Gen4Family, Record<'old' | 'good' | 'super', number[]>
 };
 const WILD_TITLES: Record<WildGroup['kind'], string> = {
   land: 'Grass and caves',
+  morning: 'Grass, morning',
   day: 'Grass, daytime',
   night: 'Grass, night',
   water: 'Surfing',
@@ -157,7 +158,6 @@ const WILD_TITLES: Record<WildGroup['kind'], string> = {
   old: 'Old Rod',
   good: 'Good Rod',
   super: 'Super Rod',
-  swarm: 'Swarm',
 };
 
 interface MilestoneDef {
@@ -488,7 +488,6 @@ export class Gen4Data implements Dex {
     };
     const rods = ROD_CHANCES[this.gameFamily];
     water(0xcc, 'water', WATER_CHANCES);
-    water(0xf8, 'rock', WATER_CHANCES);
     water(0x124, 'old', rods.old);
     water(0x150, 'good', rods.good);
     water(0x17c, 'super', rods.super);
@@ -502,8 +501,11 @@ export class Gen4Data implements Dex {
     if (walk) {
       const levels = Array.from({ length: 12 }, (_, i) => f[8 + i]);
       const at = (base: number) => levels.map((lv, i) => ({ species: u16(f, base + i * 2), min: lv, max: lv }));
+      // Morning, day and night tables; the day one is listed as the main table.
       const day = at(44);
       out.push(this.group('land', walk, day, LAND_CHANCES));
+      const morning = at(20);
+      if (morning.some((m, i) => m.species !== day[i].species)) out.push(this.group('morning', walk, morning, LAND_CHANCES));
       const night = at(68);
       if (night.some((m, i) => m.species !== day[i].species)) out.push(this.group('night', walk, night, LAND_CHANCES));
     }
@@ -531,7 +533,7 @@ export class Gen4Data implements Dex {
       for (const g of this.mapWild(id)) byKind.set(g.kind, [...(byKind.get(g.kind) ?? []), g]);
     });
     const out: WildGroup[] = [];
-    for (const kind of ['land', 'day', 'night', 'water', 'rock', 'old', 'good', 'super'] as const) {
+    for (const kind of ['land', 'morning', 'day', 'night', 'water', 'rock', 'old', 'good', 'super'] as const) {
       const groups = byKind.get(kind);
       if (!groups) continue;
       const slots = new Map<number, WildSlot>();
