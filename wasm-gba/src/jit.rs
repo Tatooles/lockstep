@@ -174,7 +174,7 @@ impl<'a> GbaTarget<'a> {
         // first 256 bytes and short of its end (reads beyond it are open bus).
         let rom = |size: u32| {
             let w = if size == 4 { &s.wait32 } else { &s.wait16 };
-            let len = (s.rom_len & !3).saturating_sub(0x100);
+            let len = (s.rom_len.min(0x0200_0000) & !3).saturating_sub(0x100);
             Fast { m: Match::Range(0x0800_0100, len), base: s.rom as u32, mask: 0x01FF_FFFF, cost: [w[0][8], w[1][8]], pages: None }
         };
         let read = |size: u32| {

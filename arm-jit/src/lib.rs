@@ -252,10 +252,14 @@ pub struct Jit {
     /// Installs that may fail in a row before compiling stops (a browser
     /// that rejects every module shouldn't keep paying for translations).
     /// The first time, everything is dropped instead, in case the browser
-    /// was out of memory for code; the second time is for good.
+    /// was out of memory for code; if no install has worked since that
+    /// flush, it's for good.
     pub max_install_fails: u32,
     pub install_fails: u32,
     pub install_flushed: bool,
+    /// Functions dropped since the last compile: their exit tables are
+    /// freed then (the running one's may still be needed until it returns).
+    dead: Vec<u32>,
     /// Visits before a pc is compiled (HOT_THRESHOLD; tests use 1).
     pub hot_threshold: u16,
     /// Debugging: entry of the last region compiled.
@@ -307,6 +311,7 @@ impl Jit {
             max_install_fails: 16,
             install_fails: 0,
             install_flushed: false,
+            dead: Vec::new(),
             hot_threshold: HOT_THRESHOLD,
             last_pc: 0,
             failed_pcs: Vec::new(),
@@ -346,11 +351,10 @@ impl Jit {
     /// Translate the region at `pc` and install it. On failure (nothing
     /// translatable there), records the pc as interpret-only.
     pub fn compile<T: Target>(&mut self, t: &mut T, pc: u32, thumb: bool, install: CompileFn) {
-        if self.install_fails >= self.max_install_fails && !self.install_flushed {
-            self.install_flushed = true;
-            self.install_fails = 0;
-            self.flush();
-            self.stats.flushes += 1;
+        // Dropped functions' exit tables: no exit can still need them here
+        // (compiling only happens between compiled calls).
+        for id in self.dead.drain(..) {
+            self.fns[id as usize].exits = Vec::new();
         }
         // Checked before translating, so the cap can be passed by one module.
         if self.live_bytes > self.max_live_bytes || self.fns.len() >= MAX_RECORDS {
@@ -379,8 +383,14 @@ impl Jit {
                         self.failed_pcs.push(pc | thumb as u32 | 0x8000_0000);
                     }
                     self.add_entry(&mut rec, id, pc | thumb as u32, 0, 0, 0, 0);
+                    // Only the interpret-only entry's line, as below.
+                    if let Some(p) = t.page(pc) {
+                        rec.pages.push(p);
+                    }
                 } else {
                     self.install_fails = 0;
+                    // Installs work again: a later run of failures may flush.
+                    self.install_flushed = false;
                     rec.slot = slot;
                     rec.bytes = self.buf.len() as u32;
                     self.live_bytes += rec.bytes as u64;
@@ -403,9 +413,7 @@ impl Jit {
                         None => self.add_entry(&mut rec, id, pc | thumb as u32, 0, 0, 0, 0),
                     }
                     rec.exits = info.exits;
-                }
-                for &p in &info.pages {
-                    rec.pages.push(p);
+                    rec.pages = info.pages;
                 }
             }
             None => {
@@ -428,6 +436,14 @@ impl Jit {
             }
         }
         self.fns.push(rec);
+        if self.install_fails >= self.max_install_fails && !self.install_flushed {
+            // Right away: the failed pcs are interpret-only until a flush,
+            // and execution may never ask to compile anything else.
+            self.install_flushed = true;
+            self.install_fails = 0;
+            self.flush();
+            self.stats.flushes += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -462,6 +478,7 @@ impl Jit {
             return;
         }
         rec.alive = false;
+        self.dead.push(id);
         self.live_bytes -= rec.bytes as u64;
         self.stats.invalidated += 1;
         let keys = core::mem::take(&mut rec.keys);
@@ -511,6 +528,7 @@ impl Jit {
         for l in self.page_fns.iter_mut() {
             l.clear();
         }
+        self.dead.clear();
         self.live_bytes = 0;
         for p in 0..self.npages {
             unsafe { *self.page_map.add(p) = 0 };
