@@ -480,6 +480,7 @@ impl Nds {
         for cpu in [ARM9, ARM7] {
             let j = jit(cpu);
             j.flush();
+            j.install_fails = 0;
             j.enabled = on;
             update_reload(cpu);
         }
@@ -513,6 +514,14 @@ impl Nds {
         let (cpu, sys) = if I == ARM9 { (&mut self.arm9, &mut self.sys) } else { (&mut self.arm7, &mut self.sys) };
         let thumb = cpu.thumb();
         let pc = cpu.next_pc();
+        let isz = if thumb { 2 } else { 4 };
+        // I/O reads (timers, VCOUNT) depend on the cycle. Only a branch exit
+        // refills from I/O (code next to it isn't compiled), and it charged
+        // both fetches: take them back and fetch at the interpreter's cycles.
+        let io = pc >> 24 == 4 || pc.wrapping_add(isz) >> 24 == 4;
+        if io {
+            sys.t[I] -= (fetch_cost(I, pc) + fetch_cost(I, pc.wrapping_add(isz))) as u64;
+        }
         let p = if I == ARM9 {
             let b = &mut Bus9(sys);
             if thumb {
@@ -529,7 +538,9 @@ impl Nds {
             }
         };
         cpu.pipe = p;
-        self.sys.t[I] = t;
+        if !io {
+            self.sys.t[I] = t;
+        }
     }
 
     #[inline(always)]
