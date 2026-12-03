@@ -109,8 +109,10 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
 
     case 'battle-start': {
       run.doubleDupeId = null;
+      run.wildBattleArea = null;
       if (ev.kind !== 'wild' || data.scriptedBattle(ev.battleType)) break;
       run.activeEncounterId = null;
+      run.wildBattleArea = data.areaOf(ev.mapId, run.rules);
       if (ev.enemy.ghost) {
         notices.push({ tone: 'info', title: 'Unidentified ghost', body: "Doesn't count as an encounter." });
         break;
@@ -178,18 +180,22 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
       }
       run.activeEncounterId = null;
       run.doubleDupeId = null;
+      run.wildBattleArea = null;
       break;
     }
+
+    case 'map':
+      // Naming a catch happens where it was caught, so a move means that battle is long over.
+      run.wildBattleArea = null;
+      break;
 
     case 'acquired': {
       const m = ev.mon;
       if (run.mons[m.key]) break;
       const area = data.areaOf(ev.mapId, run.rules);
       // A catch can land after the battle's context is lost (closing the game on the nickname
-      // screen and resuming). A pending wild encounter here that it matches is still this catch.
-      const active = run.encounters.find((e) => e.id === run.activeEncounterId);
-      const resumed = !ev.foreign && active?.kind === 'wild' && active.outcome === 'pending' && active.area === area &&
-        (active.species === m.species || !!active.double);
+      // screen and resuming). The run still knows a wild battle here hadn't ended.
+      const resumed = !ev.foreign && run.wildBattleArea === area;
       if (ev.duringBattle || resumed) {
         // Caught in battle.
         let enc =
@@ -228,6 +234,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
           notices.push({ tone: 'warn', title: 'Rule check: extra catch', body: `${area} was already used.`, species: m.species });
         }
         run.activeEncounterId = null;
+        run.wildBattleArea = null;
         break;
       }
       if (ev.foreign) {

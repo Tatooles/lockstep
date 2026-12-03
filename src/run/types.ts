@@ -104,6 +104,8 @@ export interface Run {
   activeEncounterId: string | null;
   /** In a wild double battle whose first foe was a dupe: that dupe's encounter id (the other foe may still count). */
   doubleDupeId?: string | null;
+  /** The area of the wild battle in progress. It's saved with the run, so a catch that lands after a restart still counts as a catch. */
+  wildBattleArea?: string | null;
   badges: number;
   trainerId: number | null;
   trainerName: string | null;

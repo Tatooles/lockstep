@@ -316,6 +316,44 @@ describe('nuzlocke engine', () => {
     expect(notices.some((n) => n.title.includes('Caught Pidgey'))).toBe(true);
   });
 
+  it('after a restart, counts the other foe of a dupe double and flags an extra catch', () => {
+    const { game, run, step, restart } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(BULBASAUR, 2, 0x2468); // a dupe of the starter
+    step(double);
+    step(double);
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.outcome])).toEqual([
+      [BULBASAUR, 'dupe'],
+      [PIDGEY, 'caught'],
+    ]);
+    // Route 22 is now used: another catch there, named after a restart, is an extra catch, not a gift.
+    game.startWild(RATTATA, 2, 0x1111);
+    step();
+    step();
+    restart();
+    game.endBattle();
+    step();
+    game.addParty(RATTATA, 2, 0x1111, 'RATTATA');
+    step();
+    const rattata = Object.values(run.mons).find((m) => m.species === RATTATA);
+    expect(rattata?.origin).toBe('caught');
+    expect(rattata?.violation).toMatch(/Extra catch/);
+  });
+
   it('defers wild battle start until enemy data is loaded', () => {
     const { game, run, step } = harness();
     step();
