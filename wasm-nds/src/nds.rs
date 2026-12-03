@@ -41,6 +41,7 @@ impl Nds {
         unsafe {
             core::ptr::write_bytes(&mut self.sys as *mut Sys, 0, 1);
         }
+        crate::jit::flush_all();
         let s = &mut self.sys;
         s.rom = rom;
         s.rom_len = rom_len;
@@ -174,6 +175,7 @@ impl Nds {
         self.sys.rom = rom;
         self.sys.rom_len = rom_len;
         self.sys.rom_page_off = u32::MAX;
+        crate::jit::flush_all();
         self.sys.gx.render_dirty = true;
         self.sys.gpu.render = render;
         self.sys.snd.enabled = audio;
@@ -200,8 +202,11 @@ impl Nds {
     #[inline(never)]
     fn run9(&mut self, target: u64) {
         let _p = crate::prof::time(0);
+        if !self.sys.halted[ARM9] && self.prof.is_none() && crate::jit::enabled(ARM9) {
+            self.run_jit::<ARM9>(target);
+        }
         let sys = &mut self.sys;
-        if !sys.halted[ARM9] {
+        if !sys.halted[ARM9] && sys.t[ARM9] < target {
             let cpu = &mut self.arm9;
             let mut bus = Bus9(sys);
             if let Some(p) = self.prof.as_mut() {
@@ -237,8 +242,11 @@ impl Nds {
     #[inline(never)]
     fn run7(&mut self, target: u64) {
         let _p = crate::prof::time(1);
+        if !self.sys.halted[ARM7] && crate::jit::enabled(ARM7) {
+            self.run_jit::<ARM7>(target);
+        }
         let sys = &mut self.sys;
-        if !sys.halted[ARM7] {
+        if !sys.halted[ARM7] && sys.t[ARM7] < target {
             let cpu = &mut self.arm7;
             let mut bus = Bus7(sys);
             while bus.0.t[ARM7] < target {

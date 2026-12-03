@@ -3,6 +3,8 @@
 // 4 KB pages through the nds_rom_read import, so a 512 MB cartridge never has
 // to fit in the Wasm heap.
 
+import { jitHost, type JitHost } from '../jit/install.ts';
+
 export const NDS_W = 256;
 export const NDS_H = 192;
 /** 33.51 MHz ARM7 / (355 dots x 263 lines x 6 cycles). */
@@ -55,11 +57,24 @@ interface Exports {
   poke8(a: number, v: number): void;
   poke16(a: number, v: number): void;
   poke32(a: number, v: number): void;
+  set_jit(on: number): void;
+  jit_stat(cpu: number, i: number): number;
+  jit_debug(cpu: number, op: number, v: number): number;
 }
 
 /** Floats in the core's audio ring: interleaved stereo at AUDIO_RATE. */
 export const AUDIO_LEN = 16384;
 export const AUDIO_RATE = 32768;
+
+/** Views into the core's memory, for the Wasm buffer they were made on. */
+interface Views {
+  buf: ArrayBuffer;
+  top: Uint8ClampedArray;
+  bottom: Uint8ClampedArray;
+  main: Uint8Array;
+  save: Uint8Array;
+  audio: Float32Array;
+}
 
 /** Save states start with "LNDS", the core's state version, the machine size and the game's header ID. */
 const STATE_MAGIC = 0x53444e4c;
@@ -69,16 +84,10 @@ const EPOCH_2000 = 946684800;
 
 export class Nds {
   readonly x: Exports;
-  /** RGBA8888, 256×192 each. */
-  top!: Uint8ClampedArray;
-  bottom!: Uint8ClampedArray;
-  /** 4 MB main RAM (0x02000000). */
-  main!: Uint8Array;
-  /** Cartridge save (512 KB flash), writable in place. */
-  save!: Uint8Array;
-  audioRing!: Float32Array;
   private readonly romId: Uint8Array;
-  private buffer: ArrayBuffer | null = null;
+  /** Compiles the JIT's code (see src/jit/install.ts). */
+  readonly jit: JitHost = jitHost();
+  private v: Views | null = null;
 
   static async create(module: WebAssembly.Module, rom: Uint8Array): Promise<Nds> {
     const nds = new Nds(rom);
@@ -109,34 +118,67 @@ export class Nds {
           const mem = new Uint8Array(this.x.memory.buffer, dst, len);
           mem.set(rom.subarray(off, off + len));
         },
+        jit_install: (ptr: number, len: number, slot: number) => this.jit.install(ptr, len, slot),
       },
     };
   }
 
   private attach(inst: WebAssembly.Instance): void {
     (this as { x: Exports }).x = inst.exports as unknown as Exports;
+    this.jit.attach(inst.exports);
     this.x.init(0, this.romLength);
-    this.views();
     this.setTime(new Date());
   }
 
-  /** Views into Wasm memory; rebuilt if memory grows. */
-  private views(): void {
+  /**
+   * Views into Wasm memory, rebuilt whenever it has grown (the JIT allocates
+   * when it compiles, flushes, drops code a write landed on, or loads a
+   * state), so read them through the getters rather than keeping them.
+   */
+  private views(): Views {
     const x = this.x;
     const buf = x.memory.buffer;
-    if (buf === this.buffer) return;
-    this.buffer = buf;
-    this.top = new Uint8ClampedArray(buf, x.top_ptr(), NDS_W * NDS_H * 4);
-    this.bottom = new Uint8ClampedArray(buf, x.bottom_ptr(), NDS_W * NDS_H * 4);
-    this.main = new Uint8Array(buf, x.main_ptr(), 0x400000);
-    this.save = new Uint8Array(buf, x.save_ptr(), x.save_len());
-    this.audioRing = new Float32Array(buf, x.audio_ptr(), AUDIO_LEN);
+    if (this.v?.buf !== buf) {
+      this.v = {
+        buf,
+        top: new Uint8ClampedArray(buf, x.top_ptr(), NDS_W * NDS_H * 4),
+        bottom: new Uint8ClampedArray(buf, x.bottom_ptr(), NDS_W * NDS_H * 4),
+        main: new Uint8Array(buf, x.main_ptr(), 0x400000),
+        save: new Uint8Array(buf, x.save_ptr(), x.save_len()),
+        audio: new Float32Array(buf, x.audio_ptr(), AUDIO_LEN),
+      };
+    }
+    return this.v;
+  }
+
+  /** RGBA8888, 256×192. */
+  get top(): Uint8ClampedArray {
+    return this.views().top;
+  }
+
+  /** RGBA8888, 256×192. */
+  get bottom(): Uint8ClampedArray {
+    return this.views().bottom;
+  }
+
+  /** 4 MB main RAM (0x02000000). Read it here; write with x.poke8/16/32, which drop compiled code. */
+  get main(): Uint8Array {
+    return this.views().main;
+  }
+
+  /** Cartridge save (512 KB flash), writable in place. */
+  get save(): Uint8Array {
+    return this.views().save;
+  }
+
+  /** The core's audio ring (see AUDIO_LEN). */
+  get audioRing(): Float32Array {
+    return this.views().audio;
   }
 
   /** Run to the next VBlank. */
   runFrame(): void {
     this.x.run_frame();
-    if (this.x.memory.buffer !== this.buffer) this.views();
   }
 
   setKeys(mask: number): void {
@@ -150,6 +192,14 @@ export class Nds {
 
   set render(on: boolean) {
     this.x.set_render(on ? 1 : 0);
+  }
+
+  /**
+   * Run hot ARM9 and ARM7 code compiled to WebAssembly (src/jit) instead of
+   * interpreting it. Off by default.
+   */
+  set jitEnabled(on: boolean) {
+    this.x.set_jit(on ? 1 : 0);
   }
 
   set audio(on: boolean) {
@@ -167,7 +217,6 @@ export class Nds {
 
   reset(): void {
     this.x.reset();
-    this.views();
   }
 
   discardAudio(): void {
@@ -190,7 +239,6 @@ export class Nds {
     dv.setUint32(8, size, true);
     out.set(this.romId, 12);
     out.set(new Uint8Array(x.memory.buffer, x.state_ptr(), size), STATE_HEADER);
-    this.views();
     return out;
   }
 
@@ -208,7 +256,6 @@ export class Nds {
       if (this.romId[i] !== state[12 + i]) throw new Error('This save state is for a different game');
     }
     const ptr = x.state_ptr();
-    this.views();
     new Uint8Array(x.memory.buffer, ptr, size).set(state.subarray(STATE_HEADER));
     x.load_state();
     // The state may have been taken mid-touch; the pen follows the pointer, not the state.

@@ -30,6 +30,7 @@ raw machine (both CPUs and `Sys`), so they're tied to the core version.
 | `src/rtc.rs` | The ARM7's serial RTC. |
 | `src/bios.rs` | HLE of both BIOSes' SWIs, plus a few words of real ARM code at the BIOS IRQ vectors. |
 | `src/nds.rs` | Direct boot (loads both binaries, sets up what the BIOS and firmware leave in RAM) and the frame loop, which runs the CPUs in turn in 512-tick slices up to the next event. |
+| `src/jit.rs` | The DS side of the ARM-to-Wasm JIT (`arm-jit/`): each CPU's memory map and timing for the translator, the helpers compiled code calls, and the dispatcher that replaces `run9`/`run7`'s interpreter loop when the JIT is on. Both CPUs share one code-line map (a bit each), so writes from either CPU or DMA drop what either compiled. Off by default (`set_jit`). |
 | `src/lib.rs` | The C ABI. |
 | `src/bin/run.rs` | Native runner: screenshots, scripted buttons and touches, save states (`--load`, `--save`), RAM dumps, WAV capture, PC profiler. |
 | `src/bin/sst.rs` | SingleStepTests ARM7TDMI runner (ARMv4 path). |

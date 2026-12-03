@@ -403,7 +403,7 @@ impl Sys {
     // ---- ARM9 memory ----
 
     #[inline(always)]
-    fn shared9(&self, addr: u32) -> Option<usize> {
+    pub fn shared9(&self, addr: u32) -> Option<usize> {
         match self.wramcnt & 3 {
             0 => Some((addr & 0x7FFF) as usize),
             1 => Some(0x4000 + (addr & 0x3FFF) as usize),
@@ -413,7 +413,7 @@ impl Sys {
     }
 
     #[inline(always)]
-    fn shared7(&self, addr: u32) -> Option<usize> {
+    pub fn shared7(&self, addr: u32) -> Option<usize> {
         match self.wramcnt & 3 {
             0 => None,
             1 => Some((addr & 0x3FFF) as usize),
@@ -506,16 +506,23 @@ impl Sys {
     pub fn write9_32(&mut self, addr: u32, v: u32) {
         let addr = addr & !3;
         if self.in_itcm(addr) {
+            crate::jit::note_itcm(addr);
             return wr32(&mut self.itcm, (addr & 0x7FFF) as usize, v);
         }
         if self.in_dtcm(addr) {
             return wr32(&mut self.dtcm, (addr & 0x3FFF) as usize, v);
         }
         match addr >> 24 {
-            0x02 => wr32(&mut self.main, (addr & 0x3F_FFFF) as usize, v),
+            0x02 => {
+                crate::jit::note_main(addr);
+                wr32(&mut self.main, (addr & 0x3F_FFFF) as usize, v)
+            }
             0x03 => {
                 if let Some(i) = self.shared9(addr) {
-                    wr32(&mut self.wram, i, v)
+                    {
+                        crate::jit::note_shared(i);
+                        wr32(&mut self.wram, i, v)
+                    }
                 }
             }
             0x04 => self.io9_write32(addr, v),
@@ -529,16 +536,23 @@ impl Sys {
     pub fn write9_16(&mut self, addr: u32, v: u16) {
         let addr = addr & !1;
         if self.in_itcm(addr) {
+            crate::jit::note_itcm(addr);
             return wr16(&mut self.itcm, (addr & 0x7FFF) as usize, v);
         }
         if self.in_dtcm(addr) {
             return wr16(&mut self.dtcm, (addr & 0x3FFF) as usize, v);
         }
         match addr >> 24 {
-            0x02 => wr16(&mut self.main, (addr & 0x3F_FFFF) as usize, v),
+            0x02 => {
+                crate::jit::note_main(addr);
+                wr16(&mut self.main, (addr & 0x3F_FFFF) as usize, v)
+            }
             0x03 => {
                 if let Some(i) = self.shared9(addr) {
-                    wr16(&mut self.wram, i, v)
+                    {
+                        crate::jit::note_shared(i);
+                        wr16(&mut self.wram, i, v)
+                    }
                 }
             }
             0x04 => self.io9_write16(addr, v),
@@ -551,6 +565,7 @@ impl Sys {
 
     pub fn write9_8(&mut self, addr: u32, v: u8) {
         if self.in_itcm(addr) {
+            crate::jit::note_itcm(addr);
             self.itcm[(addr & 0x7FFF) as usize] = v;
             return;
         }
@@ -559,10 +574,16 @@ impl Sys {
             return;
         }
         match addr >> 24 {
-            0x02 => self.main[(addr & 0x3F_FFFF) as usize] = v,
+            0x02 => {
+                crate::jit::note_main(addr);
+                self.main[(addr & 0x3F_FFFF) as usize] = v
+            }
             0x03 => {
                 if let Some(i) = self.shared9(addr) {
-                    self.wram[i] = v
+                    {
+                        crate::jit::note_shared(i);
+                        self.wram[i] = v
+                    }
                 }
             }
             0x04 => self.io9_write8(addr, v),
@@ -671,14 +692,23 @@ impl Sys {
     pub fn write7_32(&mut self, addr: u32, v: u32) {
         let addr = addr & !3;
         match addr >> 24 {
-            0x02 => wr32(&mut self.main, (addr & 0x3F_FFFF) as usize, v),
+            0x02 => {
+                crate::jit::note_main(addr);
+                wr32(&mut self.main, (addr & 0x3F_FFFF) as usize, v)
+            }
             0x03 => {
                 if addr & 0x80_0000 == 0 {
                     if let Some(i) = self.shared7(addr) {
-                        return wr32(&mut self.wram, i, v);
+                        return {
+                        crate::jit::note_shared(i);
+                        wr32(&mut self.wram, i, v)
+                    };
                     }
                 }
-                wr32(&mut self.wram7, (addr & 0xFFFF) as usize, v)
+                {
+                    crate::jit::note_wram7(addr);
+                    wr32(&mut self.wram7, (addr & 0xFFFF) as usize, v)
+                }
             }
             0x04 => {
                 if addr < 0x0480_0000 {
@@ -693,14 +723,23 @@ impl Sys {
     pub fn write7_16(&mut self, addr: u32, v: u16) {
         let addr = addr & !1;
         match addr >> 24 {
-            0x02 => wr16(&mut self.main, (addr & 0x3F_FFFF) as usize, v),
+            0x02 => {
+                crate::jit::note_main(addr);
+                wr16(&mut self.main, (addr & 0x3F_FFFF) as usize, v)
+            }
             0x03 => {
                 if addr & 0x80_0000 == 0 {
                     if let Some(i) = self.shared7(addr) {
-                        return wr16(&mut self.wram, i, v);
+                        return {
+                        crate::jit::note_shared(i);
+                        wr16(&mut self.wram, i, v)
+                    };
                     }
                 }
-                wr16(&mut self.wram7, (addr & 0xFFFF) as usize, v)
+                {
+                    crate::jit::note_wram7(addr);
+                    wr16(&mut self.wram7, (addr & 0xFFFF) as usize, v)
+                }
             }
             0x04 => {
                 if addr < 0x0480_0000 {
@@ -714,15 +753,24 @@ impl Sys {
 
     pub fn write7_8(&mut self, addr: u32, v: u8) {
         match addr >> 24 {
-            0x02 => self.main[(addr & 0x3F_FFFF) as usize] = v,
+            0x02 => {
+                crate::jit::note_main(addr);
+                self.main[(addr & 0x3F_FFFF) as usize] = v
+            }
             0x03 => {
                 if addr & 0x80_0000 == 0 {
                     if let Some(i) = self.shared7(addr) {
-                        self.wram[i] = v;
+                        {
+                        crate::jit::note_shared(i);
+                        self.wram[i] = v
+                    };
                         return;
                     }
                 }
-                self.wram7[(addr & 0xFFFF) as usize] = v
+                {
+                    crate::jit::note_wram7(addr);
+                    self.wram7[(addr & 0xFFFF) as usize] = v
+                }
             }
             0x04 => {
                 if addr < 0x0480_0000 {
@@ -1127,7 +1175,12 @@ impl Sys {
         }
         match a {
             0x240..=0x246 => self.vram.write_cnt((a - 0x240) as usize, v),
-            0x247 => self.wramcnt = v & 3,
+            0x247 => {
+                if self.wramcnt != v & 3 {
+                    crate::jit::flush_all();
+                }
+                self.wramcnt = v & 3
+            }
             0x248 | 0x249 => self.vram.write_cnt((a - 0x241) as usize, v),
             0x214..=0x217 => {
                 self.if_[ARM9] &= !((v as u32) << ((a - 0x214) * 8));
@@ -1705,6 +1758,7 @@ impl Sys {
     }
 
     pub fn cp15_update(&mut self) {
+        let old = (self.cp15.itcm_size, self.cp15.dtcm_mask, self.cp15.dtcm_base);
         let c = self.cp15.control;
         if c & (1 << 16) != 0 && c & (1 << 17) == 0 {
             let size = 512u32 << ((self.cp15.dtcm_reg >> 1) & 0x1F).min(22);
@@ -1720,6 +1774,10 @@ impl Sys {
             self.cp15.itcm_size = 512u32 << ((self.cp15.itcm_reg >> 1) & 0x1F).min(22);
         } else {
             self.cp15.itcm_size = 0;
+        }
+        // Compiled ARM9 code has the TCM layout baked in.
+        if (self.cp15.itcm_size, self.cp15.dtcm_mask, self.cp15.dtcm_base) != old {
+            crate::jit::flush(ARM9);
         }
     }
 

@@ -241,6 +241,10 @@ pub struct Jit {
     /// generated stores and the core's write paths check it.
     pub page_map: *mut u8,
     pub npages: usize,
+    /// The bit this Jit sets in `page_map` (1 by default). Two CPUs that
+    /// share memory (the DS's ARM9 and ARM7) share one map with a bit each,
+    /// so a store from either one sees code compiled by both.
+    pub page_bit: u8,
     free_slots: Vec<u32>,
     pub buf: Vec<u8>,
     pub tr: translate::Translator,
@@ -302,6 +306,7 @@ impl Jit {
             page_fns: vec![Vec::new(); npages],
             page_map,
             npages,
+            page_bit: 1,
             free_slots: Vec::new(),
             buf: Vec::new(),
             tr: translate::Translator::new(),
@@ -432,7 +437,7 @@ impl Jit {
         for &p in &rec.pages {
             if (p as usize) < self.npages {
                 self.page_fns[p as usize].push(id);
-                unsafe { *self.page_map.add(p as usize) = 1 };
+                unsafe { *self.page_map.add(p as usize) |= self.page_bit };
             }
         }
         self.fns.push(rec);
@@ -466,7 +471,7 @@ impl Jit {
             return;
         }
         let ids = core::mem::take(&mut self.page_fns[p as usize]);
-        unsafe { *self.page_map.add(p as usize) = 0 };
+        unsafe { *self.page_map.add(p as usize) &= !self.page_bit };
         for id in ids {
             self.kill(id, p);
         }
@@ -503,7 +508,7 @@ impl Jit {
             let list = &mut self.page_fns[q as usize];
             list.retain(|&x| x != id);
             if list.is_empty() {
-                unsafe { *self.page_map.add(q as usize) = 0 };
+                unsafe { *self.page_map.add(q as usize) &= !self.page_bit };
             }
         }
     }
@@ -531,7 +536,7 @@ impl Jit {
         self.dead.clear();
         self.live_bytes = 0;
         for p in 0..self.npages {
-            unsafe { *self.page_map.add(p) = 0 };
+            unsafe { *self.page_map.add(p) &= !self.page_bit };
         }
     }
 
