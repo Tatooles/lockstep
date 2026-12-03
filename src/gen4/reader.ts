@@ -69,10 +69,10 @@ export function hasLayout(family: Gen4Family): boolean {
 
 const MON = 136;
 /**
- * Longest real time (ms) to wait after a battle for its results to reach the save.
- * They land once you've named a catch, however long that takes, so this only bounds
- * a copy-back that somehow put back identical values. Real time, so fast-forward
- * doesn't shorten it.
+ * Longest time (ms) to wait after a battle for its results to reach the save, counting
+ * only real time while the game runs: fast-forward doesn't shorten it and pausing
+ * doesn't use it up. Results land once you've named a catch, however long that takes,
+ * so this only bounds a copy-back that somehow put back identical values.
  */
 const SETTLE_MS = 5 * 60 * 1000;
 const PARTY_MON = 236;
@@ -114,7 +114,7 @@ export class Gen4Reader {
    * Set while a battle has changed your party or bag: the save as it stood, so
    * that after the battle we wait for the results (and any catch) to land.
    */
-  private pending: { save: string; mapId: number; playSeconds: number; since: number } | null = null;
+  private pending: { save: string; mapId: number; playSeconds: number; waited: number; last: number } | null = null;
 
   /** Forget battle state (after a reset or a state load). */
   reset(): void {
@@ -467,14 +467,18 @@ export class Gen4Reader {
       shownParty = b.party;
       if (b.bag !== null) shownBag = this.bag(b.bag);
       // Nothing to wait for if the battle hasn't changed anything yet.
-      this.pending = sig(shownParty, shownBag) === save ? null : { save, mapId, playSeconds, since: Date.now() };
+      this.pending = sig(shownParty, shownBag) === save ? null : { save, mapId, playSeconds, waited: 0, last: Date.now() };
     } else if (this.pending) {
       // The battle is over but its results (and a catch, which joins once named)
       // haven't reached the save. Like Gen 1/3 while a catch is named, the game is
       // unreadable until then, so the end of the battle and the catch arrive together.
       // Play time going backwards means an earlier state was loaded.
+      // Only time the game is running counts (reads stop while it's paused or hidden).
       const p = this.pending;
-      if (p.save === save && p.mapId === mapId && playSeconds >= p.playSeconds && Date.now() - p.since <= SETTLE_MS) return empty;
+      const now = Date.now();
+      p.waited += Math.min(Math.max(0, now - p.last), 1000);
+      p.last = now;
+      if (p.save === save && p.mapId === mapId && playSeconds >= p.playSeconds && p.waited <= SETTLE_MS) return empty;
       this.pending = null;
     }
     let badges = this.u8(tr + 0x1a);
@@ -509,9 +513,16 @@ export class Gen4Reader {
  * repel counter is above zero, so this keeps it up. Turning it off clears the
  * counter only if this set it.
  */
-export function endlessRepel(reader: Gen4Reader): (main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean) => void {
+export function endlessRepel(reader: Gen4Reader): {
+  apply: (main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean) => void;
+  /** After a reset or state load the counter isn't ours any more. */
+  forget: () => void;
+} {
   let applied = false;
-  return (main, poke16, on) => {
+  const forget = () => {
+    applied = false;
+  };
+  const apply = (main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean) => {
     const a = reader.repelAddr(main);
     if (a === null || (!on && !applied)) return;
     const even = a & ~1;
@@ -529,4 +540,5 @@ export function endlessRepel(reader: Gen4Reader): (main: Uint8Array, poke16: (a:
       applied = false;
     }
   };
+  return { apply, forget };
 }

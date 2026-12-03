@@ -133,6 +133,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         outcome: 'pending',
         at: now,
         playSeconds: snap.playSeconds,
+        ...(snap.field?.double ? { double: true } : {}),
       };
       if (run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family)) {
         enc.outcome = 'dupe';
@@ -183,11 +184,21 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
       const area = data.areaOf(ev.mapId, run.rules);
       if (ev.duringBattle) {
         // Caught in battle.
-        const enc =
+        let enc =
           run.encounters.find((e) => e.id === run.activeEncounterId) ??
           [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.area === area && e.species === m.species && e.outcome === 'failed' && now - e.at < 120000);
-        // In a wild double battle either foe is the area's encounter: catching the other one counts.
-        const otherFoe = !!enc && enc.outcome === 'pending' && enc.kind === 'wild' && !!snap.field?.double;
+        // In a wild double battle either foe is the area's encounter, so catching the other one
+        // counts. That includes when the first foe was a dupe and the one caught isn't.
+        if (!enc) {
+          const dupe = [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.double && e.outcome === 'dupe' && e.area === area && now - e.at < 600000);
+          const family = data.family(m.species);
+          const isDupe = run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family);
+          if (dupe && !isDupe && !usedAreas(run).has(area)) {
+            enc = { ...dupe, id: eid(), outcome: 'pending' };
+            run.encounters.push(enc);
+          }
+        }
+        const otherFoe = !!enc && enc.outcome === 'pending' && enc.kind === 'wild' && !!enc.double;
         if (enc && (enc.species === m.species || otherFoe) && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
           if (enc.outcome === 'failed') run.timeline.pop();
           enc.species = m.species;

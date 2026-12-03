@@ -256,12 +256,38 @@ describe('nuzlocke engine', () => {
     // The first foe is knocked out; the second is caught.
     game.startWild(PIDGEY, 3, 0x1357);
     step(double);
+    // The catch shows up once the battle is over, when the snapshot no longer says "double".
     game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
     game.endBattle();
-    step(double);
+    step();
     expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, outcome: 'caught' }]);
     expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
     expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
+  });
+
+  it('counts catching the other foe of a wild double battle when the first was a dupe', () => {
+    const { game, run, step } = harness();
+    const double = (snap: ReturnType<Gen1Reader['read']>) => {
+      snap.field = { weather: 0, sides: [0, 0], double: true };
+    };
+    step();
+    game.addParty(BULBASAUR, 5, 0xabcd, 'BULBASAUR');
+    step();
+    game.giveBalls();
+    game.mem[S.wCurMap] = ROUTE_22;
+    game.startWild(BULBASAUR, 2, 0x2468); // a dupe of the starter
+    step(double);
+    step(double);
+    game.startWild(PIDGEY, 3, 0x1357);
+    step(double);
+    game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
+    game.endBattle();
+    step();
+    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.outcome])).toEqual([
+      [BULBASAUR, 'dupe'],
+      [PIDGEY, 'caught'],
+    ]);
+    expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
   });
 
   it('defers wild battle start until enemy data is loaded', () => {

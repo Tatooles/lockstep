@@ -223,7 +223,7 @@ describe('Gen 4 Endless Repel', () => {
     ram[counter - 1 - 0x02000000] = 0x5a;
     const poke16 = (a: number, x: number) => v.setUint16(a - 0x02000000, x, true);
 
-    const repel = endlessRepel(new Gen4Reader(fakeData('heartgold')));
+    const { apply: repel, forget } = endlessRepel(new Gen4Reader(fakeData('heartgold')));
     repel(ram, poke16, false);
     expect(ram[counter - 0x02000000]).toBe(0);
     ram[counter - 0x02000000] = 30; // a Repel the player used
@@ -239,6 +239,15 @@ describe('Gen 4 Endless Repel', () => {
     // A Max Repel the player used (over 200 steps) is never touched, even when toggled off.
     ram[counter - 0x02000000] = 240;
     repel(ram, poke16, true);
+    repel(ram, poke16, false);
+    expect(ram[counter - 0x02000000]).toBe(240);
+
+    // After a state load the counter isn't ours: a restored Max Repel survives turning it off.
+    ram[counter - 0x02000000] = 30;
+    repel(ram, poke16, true);
+    expect(ram[counter - 0x02000000]).toBe(250);
+    ram[counter - 0x02000000] = 240; // the loaded state's Max Repel
+    forget();
     repel(ram, poke16, false);
     expect(ram[counter - 0x02000000]).toBe(240);
   });

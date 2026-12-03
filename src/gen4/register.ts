@@ -11,7 +11,11 @@ registerTracking((rom) => {
     const data = new Gen4Data(rom, game);
     const reader = new Gen4Reader(data);
     const repel = endlessRepel(reader);
-    return { data, read: (main) => reader.read(main), repel, reset: () => reader.reset() };
+    const reset = () => {
+      reader.reset();
+      repel.forget();
+    };
+    return { data, read: (main) => reader.read(main), repel: repel.apply, reset };
   } catch (err) {
     console.warn('Gen 4 tracking unavailable', err);
     return null;

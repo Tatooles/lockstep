@@ -43,6 +43,8 @@ export interface Encounter {
   at: number;
   playSeconds: number;
   manual?: boolean;
+  /** Met in a wild double battle, where either foe may be the one caught. */
+  double?: boolean;
 }
 
 export type MonOrigin = 'starter' | 'caught' | 'gift' | 'trade' | 'baseline';
