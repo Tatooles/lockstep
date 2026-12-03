@@ -18,6 +18,8 @@ const ROMS: [string, string[]][] = [
   ['selfmod', []],
   ['boundary', []],
   ['loop', ['--hook', '8000208']],
+  ['blocks', []],
+  ['blhalf', []],
 ];
 
 /** The .text section of a 32-bit little-endian ELF object. */

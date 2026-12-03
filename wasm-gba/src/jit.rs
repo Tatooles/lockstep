@@ -27,7 +27,7 @@ static mut FALLTHROUGH: u32 = u32::MAX;
 pub static mut HEAT_ALL: bool = false;
 /// Fetch costs by [kind][region] for refills after a computed branch (see
 /// Target::reload_table).
-static mut RELOAD: [u8; 64] = [0; 64];
+static mut RELOAD: [u8; 1024] = [0; 1024];
 static mut JIT: *mut Jit = core::ptr::null_mut();
 /// Compiled code is running (a helper it called is on the stack).
 static mut IN_CALL: bool = false;
@@ -309,9 +309,9 @@ impl Target for GbaTarget<'_> {
 fn update_reload(s: &Sys) {
     for thumb in 0..2 {
         for seq in 0..2 {
-            for r in 0..16u32 {
+            for r in 0..256u32 {
                 let c = fetch_cost(s, r << 24, thumb == 1, seq == 1);
-                unsafe { RELOAD[(thumb * 2 + seq) * 16 + r as usize] = c.min(255) as u8 };
+                unsafe { RELOAD[(thumb * 2 + seq) * 256 + r as usize] = c.min(255) as u8 };
             }
         }
     }
@@ -442,13 +442,28 @@ impl Gba {
     /// The interpreter loop with compiled code: runs until the next event,
     /// a halt or a hook. Returns true at a hook.
     pub fn run_jit(&mut self) -> bool {
+        // Compiled code that trapped (a bug) left IN_CALL set: flushes since
+        // then were only deferred, so do them now.
+        unsafe {
+            if IN_CALL {
+                IN_CALL = false;
+                if PENDING_FLUSH {
+                    PENDING_FLUSH = false;
+                    jit().flush();
+                }
+            }
+        }
         let mut interp_next = false;
         let mut fallthrough = unsafe { FALLTHROUGH };
         // The hook pc we're resuming past: it doesn't stop us again until
         // something has run (compiling, below, loops back here first).
         let mut resumed = u32::MAX;
         while self.sys.now < self.sys.next_event {
-            if self.sys.irq_line && !self.cpu.irq_disabled() {
+            // Taking an IRQ can pass the deadline; the interpreter still runs
+            // the vector's first instruction now, so this iteration does too
+            // (it's BIOS code, never compiled).
+            let took_irq = self.sys.irq_line && !self.cpu.irq_disabled();
+            if took_irq {
                 self.cpu.irq(&mut self.sys);
             }
             if self.hooks.n != 0 {
@@ -465,23 +480,25 @@ impl Gba {
             }
             // A misaligned pc (an ARM-state jump to an odd address) is the
             // interpreter's: its next step realigns it.
-            if !interp_next && self.cpu.next_pc() & if self.cpu.thumb() { 1 } else { 3 } == 0 {
+            if !interp_next && !took_irq && self.cpu.next_pc() & if self.cpu.thumb() { 1 } else { 3 } == 0 {
                 let thumb = self.cpu.thumb();
                 let pc = self.cpu.next_pc();
-                let j = jit();
-                match j.lookup(pc, thumb) {
+                // Copied out: no borrow of the cache may live across the
+                // call, since stores from compiled code invalidate through it.
+                let found = jit().lookup(pc, thumb).copied();
+                match found {
                     Some(e) => {
                         if e.func == 0 {
-                            j.stats.negative += 1;
+                            jit().stats.negative += 1;
                         } else if e.op0 != self.cpu.pipe[0] || e.op1 != self.cpu.pipe[1] {
-                            j.stats.pipe_mismatch += 1;
+                            jit().stats.pipe_mismatch += 1;
                         } else {
                             let (func, block, owner) = (e.func, e.block, e.owner);
                             unsafe {
                                 CTX.limit = self.sys.next_event;
                                 CTX.exit = 0;
                             }
-                            j.stats.calls += 1;
+                            jit().stats.calls += 1;
                             let check = verify::wanted(pc | thumb as u32);
                             if check {
                                 verify::before(self);
@@ -493,7 +510,7 @@ impl Gba {
                             crate::lend(self);
                             let r = arm_jit::call(func, block) as u32;
                             unsafe { IN_CALL = false };
-                            j.stats.cycles_jit += self.sys.now - t0;
+                            jit().stats.cycles_jit += self.sys.now - t0;
                             verify::histo_call(pc | thumb as u32, (self.sys.now - t0) as u32);
                             self.cpu.seq = r & 1 != 0;
                             let id = r >> 1;
@@ -502,7 +519,7 @@ impl Gba {
                                 self.refill();
                                 fallthrough = u32::MAX;
                             } else {
-                                let x = j.exit(owner, id);
+                                let x = jit().exit(owner, id);
                                 let isz = if thumb { 2 } else { 4 };
                                 self.cpu.r[15] = x.pc.wrapping_add(2 * isz);
                                 match x.pipe {
@@ -528,8 +545,8 @@ impl Gba {
                         }
                     }
                     None => {
-                        j.stats.miss += 1;
-                        if (pc != fallthrough || unsafe { HEAT_ALL }) && j.heat(pc, thumb) {
+                        jit().stats.miss += 1;
+                        if (pc != fallthrough || unsafe { HEAT_ALL }) && jit().heat(pc, thumb) {
                             let mut t = GbaTarget::new(self);
                             jit().compile(&mut t, pc, thumb, install);
                             continue;

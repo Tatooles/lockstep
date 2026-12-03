@@ -121,10 +121,10 @@ pub trait Target {
     fn fetch_cost(&self, addr: u32, thumb: bool, seq: bool) -> u32;
     /// Upper bound on one fetch's cost anywhere.
     fn max_fetch(&self) -> u32;
-    /// Linear address of a [kind][region] (4 x 16) u8 table of instruction
+    /// Linear address of a [kind][region] (4 x 256) u8 table of instruction
     /// fetch costs, for refilling the pipeline at a computed branch target:
     /// kind 0 ARM nonsequential, 1 ARM sequential, 2 Thumb nonsequential,
-    /// 3 Thumb sequential. Region is address bits 24..27.
+    /// 3 Thumb sequential. Region is address bits 24..31.
     fn reload_table(&self) -> u32;
     /// One internal cycle.
     fn idle_cost(&self) -> u32;
@@ -323,8 +323,7 @@ impl Jit {
         let key = pc | thumb as u32;
         let h = &mut self.hot[((key >> 1) ^ (key >> 13)) as usize & (HOT_SIZE - 1)];
         if h.0 != key {
-            *h = (key, 1);
-            return false;
+            *h = (key, 0);
         }
         h.1 += 1;
         if h.1 >= self.hot_threshold {
@@ -337,6 +336,7 @@ impl Jit {
     /// Translate the region at `pc` and install it. On failure (nothing
     /// translatable there), records the pc as interpret-only.
     pub fn compile<T: Target>(&mut self, t: &mut T, pc: u32, thumb: bool, install: CompileFn) {
+        // Checked before translating, so the cap can be passed by one module.
         if self.live_bytes > self.max_live_bytes || self.fns.len() >= MAX_RECORDS {
             self.flush();
             self.stats.flushes += 1;
@@ -369,8 +369,20 @@ impl Jit {
                     self.stats.compiled += 1;
                     self.stats.bytes += self.buf.len() as u64;
                     self.stats.insns += info.insns as u64;
+                    let mut own = None;
                     for b in &info.entries {
-                        self.add_entry(&mut rec, id, b.pc | thumb as u32, slot, b.block, b.op0, b.op1);
+                        if b.pc == pc {
+                            own = Some(b);
+                        } else {
+                            self.add_entry(&mut rec, id, b.pc | thumb as u32, slot, b.block, b.op0, b.op1);
+                        }
+                    }
+                    // The compiled pc's own entry goes in last, so no other
+                    // entry evicts it (the dispatcher would compile it again).
+                    // Without one, it's interpret-only.
+                    match own {
+                        Some(b) => self.add_entry(&mut rec, id, b.pc | thumb as u32, slot, b.block, b.op0, b.op1),
+                        None => self.add_entry(&mut rec, id, pc | thumb as u32, 0, 0, 0, 0),
                     }
                     rec.exits = info.exits;
                 }

@@ -438,6 +438,13 @@ impl Translator {
     /// Decode the instruction at `pc`, with its worst-case cost (`maxc`) and
     /// its cost when every data access takes a fast path (`fastc`).
     fn decode<T: Target>(&self, t: &mut T, pc: u32) -> Option<Insn> {
+        // The interpreter has fetched the next two opcodes before it runs
+        // this one, and an exit after it must leave them as they were then
+        // (the instruction may change what a refetch would read). Where they
+        // can't be read here, the interpreter runs it.
+        let isz = if self.thumb { 2 } else { 4 };
+        t.code(pc.wrapping_add(isz), self.thumb)?;
+        t.code(pc.wrapping_add(2 * isz), self.thumb)?;
         let mut i = self.decode_at(t, pc, t.max_access())?;
         i.fastc = self.decode_at(t, pc, self.fast_acc)?.maxc;
         Some(i)
@@ -755,8 +762,9 @@ impl Translator {
     }
 
     /// Find the region's instructions and split them into blocks.
-    fn discover<T: Target>(&mut self, t: &mut T, entry: u32) -> bool {
+    fn discover<T: Target>(&mut self, t: &mut T, entry: u32, max_insns: usize) -> bool {
         use std::collections::{BTreeMap, BTreeSet};
+        self.blocks.clear();
         let isz = if self.thumb { 2 } else { 4 };
         let mut map: BTreeMap<u32, Insn> = BTreeMap::new();
         // Addresses that can't be translated (the block before them exits there).
@@ -773,7 +781,7 @@ impl Translator {
                 if map.contains_key(&pc) || stops.contains(&pc) {
                     break;
                 }
-                if map.len() >= MAX_INSNS {
+                if map.len() >= max_insns {
                     stops.insert(pc);
                     break;
                 }
@@ -875,8 +883,9 @@ impl Translator {
                     pc = next;
                     break;
                 }
-                if map.get(&next).is_some_and(|n| n.k == K::TBl2) && ins.k == K::TBl1 {
-                    // Keep BL pairs together.
+                if map.get(&next).is_some_and(|n| n.k == K::TBl2) && ins.k == K::TBl1 && !starts.contains(&next) {
+                    // Keep BL pairs together (unless the second half is
+                    // entered on its own, after an interrupt between them).
                     pc = next;
                     continue;
                 }
@@ -1130,9 +1139,9 @@ impl Translator {
     /// another region).
     fn emit_reload(&mut self, tl: u32, thumb: bool) {
         let tt = self.l.t;
-        let (isz, base) = if thumb { (2, 32) } else { (4, 0) };
+        let (isz, base) = if thumb { (2, 512) } else { (4, 0) };
         self.f.get(tt);
-        for (off, kind) in [(0, 0u32), (isz, 16)] {
+        for (off, kind) in [(0, 0u32), (isz, 256)] {
             self.f.get(tl);
             if off != 0 {
                 self.f.i32_const(off);
@@ -1140,8 +1149,6 @@ impl Translator {
             }
             self.f.i32_const(24);
             self.f.i32_shr_u();
-            self.f.i32_const(15);
-            self.f.i32_and();
             self.f.i32_load8_u(self.reload_table + base + kind);
             self.f.i64_extend_i32_u();
             self.f.i64_add();
@@ -1874,8 +1881,15 @@ impl Translator {
                 self.fast_acc = self.fast_acc.max(r.cost[0]).max(r.cost[1]);
             }
         }
-        if !self.discover(t, entry) {
-            return None;
+        // Branchy code can split into more blocks than a region holds: try
+        // again with fewer instructions (each block has at least one, so
+        // MAX_BLOCKS instructions always fit).
+        let mut max_insns = MAX_INSNS;
+        while !self.discover(t, entry, max_insns) {
+            if self.blocks.len() <= MAX_BLOCKS || max_insns <= MAX_BLOCKS {
+                return None;
+            }
+            max_insns /= 2;
         }
         self.idle = t.idle_cost();
         self.max_access = t.max_access();

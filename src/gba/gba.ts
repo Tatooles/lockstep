@@ -110,12 +110,12 @@ export class Gba {
     return this.views().frame;
   }
 
-  /** 256 KB on-board work RAM (0x02000000), writable in place. */
+  /** 256 KB on-board work RAM (0x02000000). Read it here; write with write8/16/32, which drop compiled code. */
   get ewram(): Uint8Array {
     return this.views().ewram;
   }
 
-  /** 32 KB on-chip work RAM (0x03000000), writable in place. */
+  /** 32 KB on-chip work RAM (0x03000000). Read it here; write with write8/16/32, which drop compiled code. */
   get iwram(): Uint8Array {
     return this.views().iwram;
   }

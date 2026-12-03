@@ -11,12 +11,13 @@ main:
   ldr r1, =0x4317
   mov r2, #0
   mov r3, #0
+  mov r7, #0
   ldr r4, =0x03000000
 loop:
   add r3, r3, #1
   tst r3, #0xFF
   bne skip
-  tst r3, #0x100
+  eors r7, r7, #1
   strhne r1, [r0]
   strheq r2, [r0]
   ldrh r5, [r0]
