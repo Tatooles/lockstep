@@ -91,8 +91,9 @@ export class NdsSession {
   private repel = false;
   /** Whether the cartridge save holds anything (a game that has never saved exports nothing useful). */
   private saved = false;
-  /** An in-game save not yet in storage (the core's dirty bit is consumed when read). */
-  private savePending = false;
+  /** In-game saves seen (the core's dirty bit is consumed when read) and the newest one in storage. */
+  private saveGen = 0;
+  private storedGen = 0;
 
   private view: SessionView;
   private listeners = new Set<() => void>();
@@ -115,8 +116,6 @@ export class NdsSession {
     this.data = this.tracking?.data ?? null;
     this.tracker = new Tracker(this.data, rom.key, this.data?.readMilestones() ?? [], () => this.publish(), { wildStartDelay: 2 });
     this.view = this.buildView();
-    document.addEventListener('visibilitychange', this.onVis);
-    window.addEventListener('pagehide', this.onHide);
   }
 
   /** The ROM bytes: DS ROMs are stored apart from the library record (they're large). */
@@ -132,24 +131,29 @@ export class NdsSession {
     const data = await NdsSession.romBytes(rom);
     const sav = await db.getSram(rom.key);
     const s = new NdsSession(rom, data, sav, await createNds(data));
-    const resume = await db.getState<Uint8Array>(rom.key, 'resume');
-    if (resume) {
-      try {
-        s.nds.loadState(resume.state);
-        s.nds.setTime(new Date());
-        s.updateSaved();
-      } catch (err) {
-        console.warn('Could not restore resume state', err);
-        await db.deleteState(rom.key, 'resume');
+    try {
+      const resume = await db.getState<Uint8Array>(rom.key, 'resume');
+      if (resume) {
+        try {
+          s.nds.loadState(resume.state);
+          s.nds.setTime(new Date());
+          s.updateSaved();
+        } catch (err) {
+          console.warn('Could not restore resume state', err);
+          await db.deleteState(rom.key, 'resume');
+        }
       }
-    }
-    await s.tracker.restore();
-    await db.putRom({ ...rom, data: new Uint8Array(0), version: s.data?.version ?? rom.version, lastPlayedAt: Date.now() });
-    // The game may have been removed while it was loading (removal deletes the ROM data first).
-    if (!(await db.hasKv(`romdata:${rom.key}`))) {
-      await db.deleteRom(rom.key);
+      await s.tracker.restore();
+      await db.putRom({ ...rom, data: new Uint8Array(0), version: s.data?.version ?? rom.version, lastPlayedAt: Date.now() });
+      // The game may have been removed while it was loading (removal deletes the ROM data first).
+      if (!(await db.hasKv(`romdata:${rom.key}`))) {
+        await db.deleteRom(rom.key);
+        throw new Error('That game is no longer on this device.');
+      }
+    } catch (err) {
+      // A session that never opened writes nothing back.
       s.discard();
-      throw new Error('That game is no longer on this device.');
+      throw err;
     }
     s.start();
     return s;
@@ -272,8 +276,10 @@ export class NdsSession {
       this.tick(now);
     };
     this.raf = requestAnimationFrame(loop);
-    this.sramTimer = window.setInterval(() => void this.persistSave(), 2000);
-    this.resumeTimer = window.setInterval(() => void this.saveResume(), 30000);
+    this.sramTimer = window.setInterval(() => this.persistSave().catch(warnStorage), 2000);
+    this.resumeTimer = window.setInterval(() => this.saveResume().catch(warnStorage), 30000);
+    document.addEventListener('visibilitychange', this.onVis);
+    window.addEventListener('pagehide', this.onHide);
   }
 
   private tick(now: number): void {
@@ -524,14 +530,15 @@ export class NdsSession {
   // ---- persistence ----
   private async persistSave(): Promise<void> {
     const n = this.nds;
-    if (n.saveDirty) this.savePending = true;
-    if (!this.savePending) return;
-    await db.putSram(this.rom.key, n.save.slice());
-    this.savePending = false;
-    if (!this.saved) {
-      this.saved = true;
-      this.publish();
+    if (n.saveDirty) {
+      this.saveGen++;
+      this.updateSaved();
     }
+    const gen = this.saveGen;
+    if (gen === this.storedGen) return;
+    await db.putSram(this.rom.key, n.save.slice());
+    // Writes commit in order, so this one holds every save up to `gen` (a newer failed one stays pending).
+    this.storedGen = Math.max(this.storedGen, gen);
   }
 
   private async saveResume(): Promise<void> {
@@ -553,7 +560,7 @@ export class NdsSession {
     this.hidden = true;
     this.audio.suspend();
     this.releaseTouch();
-    void this.flush();
+    this.flush().catch(warnStorage);
   }
 
   private handleShow(): void {
@@ -585,8 +592,9 @@ export class NdsSession {
     // Other emulators' .sav files may carry a footer after the flash contents.
     if (data.length < len) throw new Error(`Save file is ${data.length} bytes; expected ${len}`);
     this.nds.save.set(data.subarray(0, len));
-    this.saved = true;
-    await db.putSram(this.rom.key, this.nds.save.slice());
+    this.saveGen++;
+    this.updateSaved();
+    await this.persistSave();
     await db.deleteState(this.rom.key, 'resume');
     this.reset();
   }
@@ -608,4 +616,8 @@ export class NdsSession {
     window.removeEventListener('pagehide', this.onHide);
     void this.audio.ctx?.close();
   }
+}
+
+function warnStorage(err: unknown): void {
+  console.warn('Saving to storage failed', err);
 }

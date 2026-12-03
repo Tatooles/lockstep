@@ -779,9 +779,13 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
                 <button
                   className="btn"
                   onClick={async () => {
-                    await session.saveSlot(s);
-                    await loadSlots();
-                    setMsg(`Saved to slot ${s}.`);
+                    try {
+                      await session.saveSlot(s);
+                      await loadSlots();
+                      setMsg(`Saved to slot ${s}.`);
+                    } catch (err) {
+                      setMsg(err instanceof Error ? err.message : String(err));
+                    }
                   }}
                 >
                   Save

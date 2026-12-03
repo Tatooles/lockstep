@@ -31,8 +31,14 @@ export function App() {
   };
 
   const close = async () => {
-    if (session) await session.destroy();
-    setSession(null);
+    try {
+      if (session) await session.destroy();
+    } catch (err) {
+      // Leave anyway: a failed final write (storage full) must not strand the player.
+      console.warn('Saving on exit failed', err);
+    } finally {
+      setSession(null);
+    }
   };
 
   useEffect(() => {
