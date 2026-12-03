@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MonData } from '../run/events.ts';
 import { THUMB_H as GBA_THUMB_H, THUMB_W as GBA_THUMB_W, type GbaSession } from '../gba/session.ts';
+import { THUMB_H as DS_THUMB_H, THUMB_W as DS_THUMB_W, type NdsSession } from '../nds/session.ts';
 import type { DamageRow, WildSlot } from '../run/battle.ts';
 import { threatOf, type Threat } from '../run/damage.ts';
 import type { Dex } from '../run/dex.ts';
@@ -16,7 +17,7 @@ import { Sprite } from './Sprite.tsx';
 export type TabId = 'battle' | 'route' | 'team' | 'log' | 'graves' | 'run';
 
 /** A Game Boy or Game Boy Advance play session. */
-export type PlaySession = Session | GbaSession;
+export type PlaySession = Session | GbaSession | NdsSession;
 
 interface Props {
   session: PlaySession;
@@ -652,16 +653,18 @@ function Toggle({ label, hint, checked, onChange }: { label: string; hint?: stri
 function SlotThumb({ rec }: { rec: StateRecord<unknown> | undefined }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const palette = paletteById(prefs.get().palette);
-  const rgba = rec?.thumb?.length === GBA_THUMB_W * GBA_THUMB_H * 4;
+  const ds = rec?.thumb?.length === DS_THUMB_W * DS_THUMB_H * 4;
+  const rgba = ds || rec?.thumb?.length === GBA_THUMB_W * GBA_THUMB_H * 4;
   useEffect(() => {
     const c = ref.current;
     if (!c || !rec?.thumb) return;
     if (rgba) {
-      // Game Boy Advance: a half-size RGBA screenshot.
-      c.width = GBA_THUMB_W;
-      c.height = GBA_THUMB_H;
+      // GBA and DS: a half-size RGBA screenshot (DS: both screens).
+      const [w, h] = ds ? [DS_THUMB_W, DS_THUMB_H] : [GBA_THUMB_W, GBA_THUMB_H];
+      c.width = w;
+      c.height = h;
       const ctx = c.getContext('2d')!;
-      const img = ctx.createImageData(GBA_THUMB_W, GBA_THUMB_H);
+      const img = ctx.createImageData(w, h);
       img.data.set(rec.thumb);
       ctx.putImageData(img, 0, 0);
       return;
@@ -675,8 +678,8 @@ function SlotThumb({ rec }: { rec: StateRecord<unknown> | undefined }) {
       img.data.set([...cols[s], 255], i * 4);
     });
     ctx.putImageData(img, 0, 0);
-  }, [rec, palette, rgba]);
-  return <canvas ref={ref} className={rgba ? 'gba' : undefined} />;
+  }, [rec, palette, rgba, ds]);
+  return <canvas ref={ref} className={ds ? 'nds' : rgba ? 'gba' : undefined} />;
 }
 
 function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; view: SessionView; onStartRun: () => void; onExit: () => void }) {
@@ -776,9 +779,13 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
                 <button
                   className="btn"
                   onClick={async () => {
-                    await session.saveSlot(s);
-                    await loadSlots();
-                    setMsg(`Saved to slot ${s}.`);
+                    try {
+                      await session.saveSlot(s);
+                      await loadSlots();
+                      setMsg(`Saved to slot ${s}.`);
+                    } catch (err) {
+                      setMsg(err instanceof Error ? err.message : String(err));
+                    }
                   }}
                 >
                   Save
@@ -837,7 +844,7 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
         <span>
           <span className="lbl">Emulator</span>
           <div className="hint">
-            {gb ? 'Rust' : 'Game Boy Advance core in Rust'}, compiled to WebAssembly{view.emuMs != null && ` · ${view.emuMs.toFixed(2)} ms per frame`}
+            {gb ? 'Rust' : session.system === 'nds' ? 'Nintendo DS core in Rust' : 'Game Boy Advance core in Rust'}, compiled to WebAssembly{view.emuMs != null && ` · ${view.emuMs.toFixed(2)} ms per frame`}
           </div>
         </span>
       </div>
@@ -845,7 +852,7 @@ function RunTab({ session, view, onStartRun, onExit }: { session: PlaySession; v
       <h3>In-game save</h3>
       <p className="sub">Back up your .sav file, or bring one from another emulator or a cartridge dump.</p>
       <div className="btn-row">
-        <button className="btn" onClick={download} disabled={session.system === 'gba' && !session.hasSave}>
+        <button className="btn" onClick={download} disabled={session.system !== 'gb' && !session.hasSave}>
           Download .sav
         </button>
         <button className="btn" onClick={() => fileRef.current?.click()}>

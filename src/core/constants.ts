@@ -18,6 +18,8 @@ export const Button = {
 } as const;
 /** GBA shoulder buttons, numbered after the Game Boy's eight. */
 export const Shoulder = { L: 8, R: 9 } as const;
+/** DS X and Y buttons, numbered after L and R. */
+export const Face = { X: 10, Y: 11 } as const;
 
 export type ButtonId = (typeof Button)[keyof typeof Button];
 export type ButtonName = keyof typeof Button;

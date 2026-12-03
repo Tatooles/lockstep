@@ -3,6 +3,8 @@ import { parseHeader } from '../core/header.ts';
 import { GBA_MAX_ROM, isGbaRom, parseGbaHeader } from '../gba/header.ts';
 import { detectGen3 } from '../gen3/rom.ts';
 import { detectVersion } from '../gen1/rom.ts';
+import { NDS_VERSION_LABEL, ndsPokemonVersion } from '../nds/games.ts';
+import { isNdsRom, NDS_MAX_ROM, ndsKeyFor, parseNdsHeader } from '../nds/header.ts';
 import { db, requestPersistence, romKeyFor, type RomRecord } from '../platform/storage.ts';
 
 const VERSION_LABEL: Record<string, string> = {
@@ -14,6 +16,7 @@ const VERSION_LABEL: Record<string, string> = {
   emerald: 'Emerald version',
   firered: 'FireRed version',
   leafgreen: 'LeafGreen version',
+  ...NDS_VERSION_LABEL,
 };
 
 function relTime(t: number): string {
@@ -78,8 +81,72 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
     onOpen(rec);
   };
 
+  const addNds = async (file: File) => {
+    if (file.size > NDS_MAX_ROM) {
+      setMsg('That file is too big to be a Nintendo DS ROM.');
+      return;
+    }
+    const head = new Uint8Array(await file.slice(0, 0x200).arrayBuffer());
+    if (!isNdsRom(head)) {
+      setMsg("That file doesn't look like a Nintendo DS ROM.");
+      return;
+    }
+    const header = parseNdsHeader(head);
+    const key = await ndsKeyFor(file);
+    // Re-adding a game that's already here must never delete its ROM on failure.
+    const existed = await db.hasKv(`romdata:${key}`);
+    // The ROM goes in its own entry so listing the library never loads it.
+    try {
+      await db.putKv(`romdata:${key}`, file);
+    } catch (err) {
+      if (isQuota(err)) throw err;
+      // iOS WebKit can refuse to store a File from an input; storing its bytes works.
+      console.warn('Storing the ROM file failed; storing its bytes instead', err);
+      try {
+        await db.putKv(`romdata:${key}`, new Uint8Array(await file.arrayBuffer()));
+      } catch (err2) {
+        console.warn(err2);
+        setMsg(storageMessage(err2));
+        return;
+      }
+    }
+    const rec: RomRecord = {
+      key,
+      name: file.name.replace(/\.(nds|srl|bin)$/i, ''),
+      title: header.title,
+      version: ndsPokemonVersion(header.code),
+      system: 'nds',
+      size: file.size,
+      addedAt: Date.now(),
+      lastPlayedAt: Date.now(),
+      data: new Uint8Array(0),
+    };
+    try {
+      await save(rec);
+    } catch (err) {
+      if (!existed) await db.deleteKv(`romdata:${key}`).catch(() => {});
+      throw err;
+    }
+    onOpen(rec);
+  };
+
   const addFile = async (file: File) => {
     setMsg(null);
+    try {
+      await addFileOrThrow(file);
+    } catch (err) {
+      console.warn('Adding a game failed', err);
+      setMsg(storageMessage(err));
+    }
+  };
+
+  const addFileOrThrow = async (file: File) => {
+    // An explicit Game Boy or GBA extension wins over the DS header check.
+    const gbOrGba = /\.(gba|agb|gb|gbc)$/i.test(file.name);
+    if (/\.(nds|srl)$/i.test(file.name) || (!gbOrGba && isNdsRom(new Uint8Array(await file.slice(0, 0x200).arrayBuffer())))) {
+      await addNds(file);
+      return;
+    }
     // By extension, or by header for files named otherwise (e.g. .bin).
     if (/\.(gba|agb)$/i.test(file.name) || isGbaRom(new Uint8Array(await file.slice(0, 0xc0).arrayBuffer()))) {
       await addGba(file);
@@ -125,6 +192,8 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
 
   const remove = async (r: RomRecord) => {
     if (!confirm(`Remove ${r.name} from this device? Its in-game save and save states stay unless you clear site data.`)) return;
+    // The ROM data goes first: a DS game opening meanwhile checks for it after writing its record.
+    if (r.system === 'nds') await db.deleteKv(`romdata:${r.key}`);
     await db.deleteRom(r.key);
     await refresh();
   };
@@ -151,7 +220,7 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
         }}
       >
         <strong>{opening ? 'Opening…' : 'Load a ROM'}</strong>
-        <small>Pick a .gb or .gba file you dumped from your own cartridge. It stays on this device and is never uploaded.</small>
+        <small>Pick a .gb, .gba or .nds file you dumped from your own cartridge. It stays on this device and is never uploaded.</small>
         <input ref={input} type="file" className="sr-only" onChange={onPick} />
       </label>
       {(msg || error) && <div className="error">{msg ?? error}</div>}
@@ -163,7 +232,7 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
               <div>
                 <h3>{r.name}</h3>
                 <p>
-                  {r.version ? VERSION_LABEL[r.version] : r.system === 'gba' ? 'Game Boy Advance' : r.title || 'Game Boy game'}, played {relTime(r.lastPlayedAt)}
+                  {r.version ? VERSION_LABEL[r.version] : r.system === 'gba' ? 'Game Boy Advance' : r.system === 'nds' ? 'Nintendo DS' : r.title || 'Game Boy game'}, played {relTime(r.lastPlayedAt)}
                 </p>
               </div>
               <div className="actions">
@@ -185,4 +254,14 @@ export function Library({ onOpen, opening, error }: { onOpen: (r: RomRecord) => 
       </p>
     </main>
   );
+}
+
+/** A readable message for a failed import (storage full, or the browser refused). */
+function isQuota(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'QuotaExceededError';
+}
+
+function storageMessage(err: unknown): string {
+  if (isQuota(err)) return 'There isn’t enough storage space on this device for that game.';
+  return 'That game could not be added.';
 }

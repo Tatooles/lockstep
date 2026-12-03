@@ -15,13 +15,14 @@ export function Play({ session, onExit }: { session: PlaySession; onExit: () => 
   const [grindSetup, setGrindSetup] = useState(false);
   const data = session.data;
   const gba = session.system === 'gba';
+  const ds = session.system === 'nds';
   const { snap, run } = view;
   const info = routeInfo(data, run, snap);
   const isDesktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 1000px) and (min-height: 600px) and (hover: hover)').matches;
   const sheetOpen = sheet !== null || isDesktop;
 
-  useKeyboard(session, !newRun && !grindSetup, gba);
-  useGamepad(session, gba);
+  useKeyboard(session, !newRun && !grindSetup, gba || ds, ds);
+  useGamepad(session, gba || ds, ds);
 
   useEffect(() => {
     session.setPalette(p.palette);
@@ -78,7 +79,7 @@ export function Play({ session, onExit }: { session: PlaySession; onExit: () => 
   const grindEnd = view.grindEnd;
 
   return (
-    <div className={`play${gba ? ' gba' : ''}${data ? '' : ' no-team'}`} onPointerDown={() => void session.audio.unlock()}>
+    <div className={`play${gba ? ' gba' : ''}${ds ? ' ds' : ''}${data ? '' : ' no-team'}`} onPointerDown={() => void session.audio.unlock()}>
       <div className="strip">
         <button className="icon-btn" onClick={onExit} aria-label="Back to library">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
@@ -111,7 +112,7 @@ export function Play({ session, onExit }: { session: PlaySession; onExit: () => 
             </span>
             <span className="txt">
               <span className="area">{data ? info.area : session.rom.name}</span>
-              <span className="state">{data ? routeLine(info, data) : gba ? 'Game Boy Advance' : 'Tracking unavailable for this game'}</span>
+              <span className="state">{data ? routeLine(info, data) : gba ? 'Game Boy Advance' : ds ? 'Nintendo DS' : 'Tracking unavailable for this game'}</span>
             </span>
           </button>
         )}
@@ -181,12 +182,13 @@ export function Play({ session, onExit }: { session: PlaySession; onExit: () => 
           session={session}
           speed={view.speed}
           onMenu={() => openSheet()}
-          onGrind={data ? () => setGrindSetup(true) : undefined}
-          shoulders={gba}
-          menuLabel={gba && !data ? 'Menu' : undefined}
+          onGrind={data && !ds ? () => setGrindSetup(true) : undefined}
+          shoulders={gba || ds}
+          face={ds}
+          menuLabel={(gba || ds) && !data ? 'Menu' : undefined}
         />
         <p className="keys-hint">
-          Arrows move, X is A, Z is B, {gba && 'Q and E are L and R, '}Enter is Start, Shift is Select. Space changes speed, P pauses.
+          Arrows move, X is A, Z is B, {ds && 'C is X, V is Y, '}{(gba || ds) && 'Q and E are L and R, '}Enter is Start, Shift is Select.{ds && ' Click or tap the bottom screen to touch.'} Space changes speed, P pauses.
         </p>
       </div>
 

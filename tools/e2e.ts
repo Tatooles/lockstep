@@ -69,7 +69,8 @@ try {
     if (vp.name === 'portrait') await page.screenshot({ path: join(OUT, 'e2e-library.png') });
     await page.setInputFiles('input[type=file]', rom);
     await page.waitForSelector('canvas.screen', { timeout: 10000 });
-    await page.waitForTimeout(1500);
+    // DS games show a blank screen for their first couple of seconds.
+    await page.waitForTimeout(rom.endsWith('.nds') ? 9000 : 1500);
     const colors = await screenNonBlank(page);
     check(colors > 1, `${vp.name}: screen renders (${colors} colors)`);
     const fps = await page.evaluate(async () => {
@@ -98,7 +99,7 @@ try {
     await page.waitForSelector('.sheet');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(OUT, `e2e-sheet-${vp.name}.png`) });
-    if (vp.name === 'portrait' && rom.endsWith('.gba')) {
+    if (vp.name === 'portrait' && /\.(gba|nds)$/.test(rom)) {
       // Save state round trip through IndexedDB (slots are on the Run/Settings tab).
       if (!(await page.locator('.slot').count())) await page.getByRole('tab', { name: /^(Run|Settings)$/ }).click();
       const slot = page.locator('.slot').first();
