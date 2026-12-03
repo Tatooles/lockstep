@@ -524,7 +524,12 @@ export function endlessRepel(reader: Gen4Reader): {
   };
   const apply = (main: Uint8Array, poke16: (a: number, v: number) => void, on: boolean) => {
     const a = reader.repelAddr(main);
-    if (a === null || (!on && !applied)) return;
+    // No save in RAM (title screen, an in-game soft reset): whatever is loaded next isn't ours.
+    if (a === null) {
+      applied = false;
+      return;
+    }
+    if (!on && !applied) return;
     const even = a & ~1;
     const word = main[even - 0x02000000] | (main[even - 0x02000000 + 1] << 8);
     const high = (a & 1) === 1;

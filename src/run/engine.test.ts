@@ -260,7 +260,7 @@ describe('nuzlocke engine', () => {
     game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
     game.endBattle();
     step();
-    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, outcome: 'caught' }]);
+    expect(run.encounters.filter((e) => e.area === 'Route 22')).toMatchObject([{ species: PIDGEY, level: 3, outcome: 'caught' }]);
     expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
     expect(notices.some((n) => n.title.includes('got away'))).toBe(false);
   });
@@ -283,9 +283,9 @@ describe('nuzlocke engine', () => {
     game.addParty(PIDGEY, 3, 0x1357, 'PIDGEY');
     game.endBattle();
     step();
-    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.outcome])).toEqual([
-      [BULBASAUR, 'dupe'],
-      [PIDGEY, 'caught'],
+    expect(run.encounters.filter((e) => e.area === 'Route 22').map((e) => [e.species, e.level, e.outcome])).toEqual([
+      [BULBASAUR, 2, 'dupe'],
+      [PIDGEY, 3, 'caught'],
     ]);
     expect(Object.values(run.mons).some((m) => m.violation)).toBe(false);
   });

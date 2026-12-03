@@ -108,6 +108,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
     }
 
     case 'battle-start': {
+      run.doubleDupeId = null;
       if (ev.kind !== 'wild' || data.scriptedBattle(ev.battleType)) break;
       run.activeEncounterId = null;
       if (ev.enemy.ghost) {
@@ -138,6 +139,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
       if (run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family)) {
         enc.outcome = 'dupe';
         run.encounters.push(enc);
+        if (enc.double) run.doubleDupeId = enc.id;
         tl('dupe', `${area}: ${name(enc.species)} is a dupe — next encounter counts`, enc.species);
         notices.push({ tone: 'info', title: `Dupe: ${name(enc.species)}`, body: `${area} is still open.`, species: enc.species });
         break;
@@ -175,6 +177,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         notices.push({ tone: 'bad', title: `${name(enc.species)} got away`, body: `${enc.area} is used up.`, species: enc.species });
       }
       run.activeEncounterId = null;
+      run.doubleDupeId = null;
       break;
     }
 
@@ -190,7 +193,8 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         // In a wild double battle either foe is the area's encounter, so catching the other one
         // counts. That includes when the first foe was a dupe and the one caught isn't.
         if (!enc) {
-          const dupe = [...run.encounters].reverse().find((e) => e.kind === 'wild' && e.double && e.outcome === 'dupe' && e.area === area && now - e.at < 600000);
+          // Only this battle's dupe (battle-end clears it, after a catch in the same sample).
+          const dupe = run.doubleDupeId ? run.encounters.find((e) => e.id === run.doubleDupeId) : undefined;
           const family = data.family(m.species);
           const isDupe = run.rules.dupesClause && family !== undefined && ownedFamilies(run, data).has(family);
           if (dupe && !isDupe && !usedAreas(run).has(area)) {
@@ -202,6 +206,7 @@ export function applyEvent(run: Run, ev: GameEvent, ctx: EngineContext): Notice[
         if (enc && (enc.species === m.species || otherFoe) && (enc.outcome === 'pending' || enc.outcome === 'failed')) {
           if (enc.outcome === 'failed') run.timeline.pop();
           enc.species = m.species;
+          enc.level = m.level;
           enc.outcome = 'caught';
           enc.monKey = m.key;
           trackMon(run, m, enc.area, ev.mapId, 'caught', now);

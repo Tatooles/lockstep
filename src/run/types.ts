@@ -102,6 +102,8 @@ export interface Run {
   timeline: TimelineEntry[];
   /** Encounter id of the wild battle in progress, if any. */
   activeEncounterId: string | null;
+  /** In a wild double battle whose first foe was a dupe: that dupe's encounter id (the other foe may still count). */
+  doubleDupeId?: string | null;
   badges: number;
   trainerId: number | null;
   trainerName: string | null;
