@@ -199,8 +199,8 @@ struct FnRec {
     bytes: u32,
     keys: Vec<u32>,
     pages: Vec<u32>,
-    /// Exit table (index = id; 0 unused), kept after the record dies so a
-    /// call that invalidated its own code can still be resolved.
+    /// Exit table (index = id; 0 unused), kept after the record dies until
+    /// the next compile, so a call that dropped its own code can still exit.
     exits: Vec<Exit>,
 }
 
