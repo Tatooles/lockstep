@@ -171,8 +171,14 @@ pub const RET_INTERP: i32 = 1;
 
 // ---- the code cache ----
 
-const CACHE_BITS: u32 = 15;
-const CACHE_SIZE: usize = 1 << CACHE_BITS;
+// Entries by pc: sets of CACHE_WAYS, newest first. A region adds an entry
+// for every block start, and a pc whose entry is evicted gets compiled again
+// as a new region (adding more entries), so collisions snowball: a direct-
+// mapped cache of 32K entries kept the DS's ARM9 recompiling ~1 region a frame
+// in Platinum's overworld forever.
+const CACHE_WAYS: usize = 4;
+const SET_BITS: u32 = 14;
+const CACHE_SIZE: usize = CACHE_WAYS << SET_BITS;
 const HOT_SIZE: usize = 1 << 12;
 /// Times a pc must be reached in the interpreter before it is compiled.
 pub const HOT_THRESHOLD: u16 = 24;
@@ -291,9 +297,11 @@ const MAX_RECORDS: usize = 16384;
 /// (`slot` to reuse one, or 0 to append). Returns the slot, or 0 on failure.
 pub type CompileFn = fn(bytes: &[u8], slot: u32) -> u32;
 
+/// First entry of `key`'s set.
 #[inline(always)]
-fn hash(key: u32) -> usize {
-    ((key >> 1) ^ (key >> (CACHE_BITS + 1))) as usize & (CACHE_SIZE - 1)
+fn set_of(key: u32) -> usize {
+    // Multiplicative: ARM pcs are 4-aligned, Thumb pcs 2-aligned.
+    (key.wrapping_mul(0x9E37_79B1) >> (32 - SET_BITS)) as usize * CACHE_WAYS
 }
 
 impl Jit {
@@ -329,18 +337,22 @@ impl Jit {
     #[inline(always)]
     pub fn lookup(&self, pc: u32, thumb: bool) -> Option<&Entry> {
         let key = pc | thumb as u32;
-        let e = &self.cache[hash(key)];
-        if e.key == key {
-            Some(e)
-        } else {
-            None
+        // u32::MAX (Thumb at 0xFFFF_FFFE) marks empty ways: never an entry.
+        if key == u32::MAX {
+            return None;
         }
+        let set = &self.cache[set_of(key)..set_of(key) + CACHE_WAYS];
+        set.iter().find(|e| e.key == key)
     }
 
     /// Count a visit to an uncompiled pc; true when it just became hot.
     #[inline(always)]
     pub fn heat(&mut self, pc: u32, thumb: bool) -> bool {
         let key = pc | thumb as u32;
+        // The empty-way key can't be looked up, so it's never compiled.
+        if key == u32::MAX {
+            return false;
+        }
         let h = &mut self.hot[((key >> 1) ^ (key >> 13)) as usize & (HOT_SIZE - 1)];
         if h.0 != key {
             *h = (key, 0);
@@ -453,14 +465,21 @@ impl Jit {
 
     #[allow(clippy::too_many_arguments)]
     fn add_entry(&mut self, rec: &mut FnRec, id: u32, key: u32, func: u32, block: u32, op0: u32, op1: u32) {
-        let h = hash(key);
-        let old = self.cache[h];
-        if old.key != u32::MAX && old.key != key {
+        let base = set_of(key);
+        let set = &mut self.cache[base..base + CACHE_WAYS];
+        // Replace this pc's entry if it has one, else a free way, else the oldest.
+        let w = set
+            .iter()
+            .position(|e| e.key == key)
+            .or_else(|| set.iter().position(|e| e.key == u32::MAX))
+            .unwrap_or(CACHE_WAYS - 1);
+        if set[w].key != u32::MAX && set[w].key != key {
             // Evicting another function's entry: it stays alive (other
             // entries may still use it); this pc will just miss.
             self.stats.evicted += 1;
         }
-        self.cache[h] = Entry { key, func, block, op0, op1, owner: id };
+        set.copy_within(0..w, 1);
+        set[0] = Entry { key, func, block, op0, op1, owner: id };
         rec.keys.push(key);
     }
 
@@ -490,9 +509,11 @@ impl Jit {
         let pages = core::mem::take(&mut rec.pages);
         let slot = rec.slot;
         for k in keys {
-            let e = &mut self.cache[hash(k)];
-            if e.key == k && e.owner == id {
-                e.key = u32::MAX;
+            let base = set_of(k);
+            for e in &mut self.cache[base..base + CACHE_WAYS] {
+                if e.key == k && e.owner == id {
+                    e.key = u32::MAX;
+                }
             }
         }
         if slot != 0 {

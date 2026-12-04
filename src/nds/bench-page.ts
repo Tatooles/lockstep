@@ -3,7 +3,9 @@
 // uncapped CPU-only speed (rendering off) in chunks of 600 frames, walking
 // left and right, without reloading: how speed settles as the JIT warms up.
 // ?rom=<name>&chunks=<n>&jit=1&auto=1&label=<text> (the DS JIT is opt-in, as in
-// the app)
+// the app). &render=1 draws every frame (what fast-forward costs); &cap=<MB>
+// sets the JIT's compiled-code cap; &wasm=<url> loads another build of the
+// core (e.g. main's, put next to the ROMs) for before/after runs.
 
 import { Nds, NDS_FPS, NDS_H, NDS_W, NdsKey } from './nds.ts';
 import wasmUrl from './lockstep_nds.wasm?url';
@@ -17,6 +19,8 @@ const params = new URLSearchParams(location.search);
 const name = params.get('rom') ?? 'platinum';
 const chunks = Number(params.get('chunks') ?? 8);
 const jit = params.get('jit') === '1';
+const render = params.get('render') === '1';
+const cap = Number(params.get('cap') ?? 0);
 
 let nds: Nds | null = null;
 let romLabel = '';
@@ -37,8 +41,9 @@ async function fetchBytes(url: string): Promise<Uint8Array | null> {
 }
 
 async function load(rom: Uint8Array, st: Uint8Array | null, label: string) {
-  const module = await WebAssembly.compileStreaming(fetch(wasmUrl)).catch(async () =>
-    WebAssembly.compile(await (await fetch(wasmUrl)).arrayBuffer()),
+  const url = params.get('wasm') ?? wasmUrl;
+  const module = await WebAssembly.compileStreaming(fetch(url)).catch(async () =>
+    WebAssembly.compile(await (await fetch(url)).arrayBuffer()),
   );
   nds = await Nds.create(module, rom);
   nds.x.set_time(849571200);
@@ -53,6 +58,7 @@ async function load(rom: Uint8Array, st: Uint8Array | null, label: string) {
     }
   }
   nds.jitEnabled = jit;
+  if (jit && cap) for (const cpu of [0, 1]) nds.x.jit_debug(cpu, 17, cap * 1048576);
   romLabel = `${label}${loaded ? ' (overworld state)' : ' (from power-on, no state)'}`;
   nds.runFrame();
   ctx.putImageData(new ImageData(new Uint8ClampedArray(nds.top), NDS_W, NDS_H), 0, 0);
@@ -65,8 +71,8 @@ async function load(rom: Uint8Array, st: Uint8Array | null, label: string) {
 async function run() {
   if (!nds) return;
   runBtn.disabled = true;
-  lines = [`ROM: ${romLabel}`, `JIT: ${jit ? 'on' : 'off (?jit=1 turns it on)'}`, 'CPU-only ms/frame per 600 frames:'];
-  nds.render = false;
+  lines = [`ROM: ${romLabel}`, `JIT: ${jit ? 'on' : 'off (?jit=1 turns it on)'}`, `${render ? 'Drawing every frame' : 'CPU-only'}, ms/frame per 600 frames:`];
+  nds.render = render;
   const per: number[] = [];
   for (let c = 0, f = 0; c < chunks; c++) {
     const t0 = performance.now();
@@ -84,10 +90,13 @@ async function run() {
   const best = Math.min(...per);
   speedEl.textContent = `${(1000 / NDS_FPS / best).toFixed(1)}× real time`;
   log(`UA: ${navigator.userAgent}`);
+  // JIT counters per CPU (see jit_stat in wasm-nds/src/lib.rs).
+  const stats = jit ? [0, 1].map((cpu) => [0, 2, 3, 5, 6, 8, 9, 10, 14, 15].map((i) => nds!.x.jit_stat(cpu, i))) : null;
+  if (stats) log(`JIT stats [compiled, invalidated, bytes, calls, interp, asked, miss, negative, evicted, flushes]: ${JSON.stringify(stats)}`);
   // Report to the dev server (tools/out/bench-results.jsonl); harmless if absent.
   fetch('/__bench-result', {
     method: 'POST',
-    body: JSON.stringify({ at: new Date().toISOString(), core: 'nds', rom: romLabel, ua: navigator.userAgent, label: params.get('label') ?? '', jit, steadyMsPerFrame: per }),
+    body: JSON.stringify({ at: new Date().toISOString(), core: 'nds', rom: romLabel, ua: navigator.userAgent, label: params.get('label') ?? '', wasm: params.get('wasm') ?? '', jit, render, cap, steadyMsPerFrame: per, stats }),
   }).catch(() => {});
   runBtn.disabled = false;
   runBtn.textContent = 'Run again';
