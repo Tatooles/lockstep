@@ -43,7 +43,7 @@ type Exports = {
 };
 
 let mem: Uint8Array | null = null;
-const wasm = readFileSync(join(import.meta.dirname, '..', 'src', 'nds', 'lockstep_nds.wasm'));
+const wasm = readFileSync(process.env.NDS_WASM ?? join(import.meta.dirname, '..', 'src', 'nds', 'lockstep_nds.wasm'));
 let reads = 0;
 const jit = jitHost();
 const { instance } = await WebAssembly.instantiate(wasm, {
@@ -77,6 +77,8 @@ if (statePath) {
   ex.load_state();
 }
 ex.set_jit(jitOn ? 1 : 0);
+// Experiments: JIT_CAP=<MB> sets the compiled-code cap.
+if (jitOn && process.env.JIT_CAP) for (const cpu of [0, 1]) ex.jit_debug(cpu, 17, Number(process.env.JIT_CAP) * 1048576);
 // Profiling: name each compiled region after its entry (r<pc><A|T>).
 if (process.env.JIT_NAMES) for (const cpu of [0, 1]) ex.jit_debug(cpu, 16, 1);
 console.log(
@@ -112,6 +114,8 @@ if (jitOn) {
     const s = (i: number) => ex.jit_stat(cpu, i);
     const pct = (100 * s(12)) / Math.max(1, s(12) + s(13));
     console.log(`  ${cpu ? 'ARM7' : 'ARM9'}: ${((s(12) + s(13)) / frames).toFixed(0)} busy ticks per frame, ${s(0)} compiled, ${(s(3) / 1024).toFixed(0)} KB, ${s(5)} calls, ${s(6)} interpreted steps, ${pct.toFixed(1)}% of cycles compiled`);
+    const pf = (i: number) => (s(i) / frames).toFixed(0);
+    console.log(`    per frame: ${pf(5)} calls, ${pf(6)} interpreted (${pf(8)} asked, ${pf(9)} miss, ${pf(10)} negative, ${pf(11)} pipe); ${s(15)} size flushes, ${s(2)} invalidated, ${s(14)} evicted, ${s(1)} failed`);
   }
   console.log(`  compile ${jit.compileMs.toFixed(0)} ms`);
 }
