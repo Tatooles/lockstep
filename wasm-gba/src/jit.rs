@@ -512,7 +512,7 @@ impl Gba {
                         } else if e.op0 != self.cpu.pipe[0] || e.op1 != self.cpu.pipe[1] {
                             jit().stats.pipe_mismatch += 1;
                         } else {
-                            let (func, block, owner) = (e.func, e.block, e.owner);
+                            let (func, block) = (e.func, e.block);
                             unsafe {
                                 CTX.limit = self.sys.next_event;
                                 CTX.exit = 0;
@@ -532,7 +532,8 @@ impl Gba {
                             jit().stats.cycles_jit += self.sys.now - t0;
                             verify::histo_call(pc | thumb as u32, (self.sys.now - t0) as u32);
                             self.cpu.seq = r & 1 != 0;
-                            let id = r >> 1;
+                            // (owner << 17) | (exit << 1) | seq (arm_jit::Exit).
+                            let (owner, id) = (r >> 17, (r >> 1) & 0xFFFF);
                             if id == 0 {
                                 // The code wrote r15 (a computed branch).
                                 self.refill();

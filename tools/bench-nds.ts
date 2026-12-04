@@ -1,5 +1,5 @@
 // DS core emulation speed, headless in Node (V8), uncapped.
-//   node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory] [--jit] [--load state]
+//   node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory] [--jit] [--no-chain] [--load state]
 // Builds nothing: run `node tools/build-wasm-nds.ts` first. The ROM is served
 // to the core in 4 KB pages through the nds_rom_read import (as the browser
 // will do), unless --in-memory copies it into the Wasm heap.
@@ -14,7 +14,7 @@ import { jitHost } from '../src/jit/install.ts';
 const args = process.argv.slice(2);
 const romPath = args[0];
 if (!romPath) {
-  console.error('usage: node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory] [--jit] [--load state]');
+  console.error('usage: node tools/bench-nds.ts <rom.nds> [frames] [--norender] [--in-memory] [--jit] [--load state] [--no-chain]');
   process.exit(1);
 }
 const frames = Number(args.find((a, i) => i > 0 && /^\d+$/.test(a)) ?? 3000);
@@ -38,6 +38,7 @@ type Exports = {
   state_ptr(): number;
   load_state(): void;
   set_jit(on: number): void;
+  jit_tail_calls?(on: number): void;
   jit_stat(cpu: number, i: number): number;
   jit_debug(cpu: number, op: number, v: number): number;
 };
@@ -66,6 +67,8 @@ if (inMemory) {
   ex.init(0, rom.length);
 }
 jit.attach(instance.exports);
+// --no-chain: every exit from compiled code returns to the dispatcher.
+ex.jit_tail_calls?.(jit.tailCalls && !args.includes('--no-chain') ? 1 : 0);
 ex.set_render(render ? 1 : 0);
 ex.set_time(849571200);
 if (statePath) {

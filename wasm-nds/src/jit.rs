@@ -43,6 +43,17 @@ static mut PENDING_FLUSH: [bool; 2] = [false; 2];
 static mut FALLTHROUGH: [u32; 2] = [u32::MAX; 2];
 /// Refill costs by [kind][region] (Target::reload_table), per CPU.
 static mut RELOAD: [[u8; 1024]; 2] = [[0; 1024]; 2];
+/// The host runs modules that use Wasm tail calls and gives them the
+/// function table: compiled code can chain (arm_jit::Jit::chain).
+static mut TAIL_CALLS: bool = false;
+
+pub fn set_tail_calls(on: bool) {
+    unsafe { TAIL_CALLS = on };
+}
+
+pub fn tail_calls() -> bool {
+    unsafe { TAIL_CALLS }
+}
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -507,6 +518,7 @@ impl Nds {
             j.install_fails = 0;
             j.install_flushed = false;
             j.enabled = on;
+            j.chain = unsafe { TAIL_CALLS };
             update_reload(cpu);
         }
     }
@@ -614,7 +626,7 @@ impl Nds {
                         } else if e.op0 != pipe[0] || e.op1 != pipe[1] {
                             jit(I).stats.pipe_mismatch += 1;
                         } else {
-                            let (func, block, owner) = (e.func, e.block, e.owner);
+                            let (func, block) = (e.func, e.block);
                             unsafe {
                                 CTX.limit = target;
                                 CTX.exit = 0;
@@ -629,14 +641,17 @@ impl Nds {
                             unsafe { IN_CALL = false };
                             jit(I).stats.cycles_jit += self.sys.t[I] - t0;
                             self.cpu::<I>().seq = r & 1 != 0;
-                            let id = r >> 1;
+                            // (owner << 17) | (exit << 1) | seq: with chaining
+                            // on, the region that left may not be the one
+                            // called (or in its instruction set).
+                            let (owner, id) = (r >> 17, (r >> 1) & 0xFFFF);
                             if id == 0 {
                                 // The code wrote r15 (a computed branch).
                                 self.refill::<I>();
                                 fallthrough = u32::MAX;
                             } else {
                                 let x = jit(I).exit(owner, id);
-                                let isz = if thumb { 2 } else { 4 };
+                                let isz = if self.cpu::<I>().thumb() { 2 } else { 4 };
                                 self.cpu::<I>().r[15] = x.pc.wrapping_add(2 * isz);
                                 match x.pipe {
                                     Some((p0, p1)) => self.cpu::<I>().pipe = [p0, p1],

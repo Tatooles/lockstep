@@ -192,6 +192,13 @@ impl Func {
         self.code.push(0x10);
         leb_u(&mut self.code, f as u64);
     }
+    /// Tail call through `table` (the tail-call proposal): the callee's
+    /// results become this function's.
+    pub fn return_call_indirect(&mut self, ty: u32, table: u32) {
+        self.code.push(0x13);
+        leb_u(&mut self.code, ty as u64);
+        leb_u(&mut self.code, table as u64);
+    }
     pub fn drop_(&mut self) {
         self.code.push(0x1A);
     }
@@ -335,11 +342,13 @@ pub struct Module {
     funcs: Vec<(u32, Vec<u8>)>,
     /// Debugging: a name for the (first) function, for profilers.
     pub name: Option<String>,
+    /// Import "env"."table" (funcref) as table 0.
+    pub table: bool,
 }
 
 impl Module {
     pub fn new() -> Module {
-        Module { types: Vec::new(), imports: Vec::new(), funcs: Vec::new(), name: None }
+        Module { types: Vec::new(), imports: Vec::new(), funcs: Vec::new(), name: None, table: false }
     }
 
     pub fn ty(&mut self, t: FuncType) -> u32 {
@@ -384,12 +393,20 @@ impl Module {
         }
         section(out, 1, &s);
         s.clear();
-        leb_u(&mut s, self.imports.len() as u64 + 1);
+        leb_u(&mut s, self.imports.len() as u64 + 1 + self.table as u64);
         name(&mut s, "env");
         name(&mut s, "mem");
         s.push(0x02);
         s.push(0x00);
         leb_u(&mut s, 0);
+        if self.table {
+            name(&mut s, "env");
+            name(&mut s, "table");
+            s.push(0x01);
+            s.push(0x70);
+            s.push(0x00);
+            leb_u(&mut s, 0);
+        }
         for (n, ty) in &self.imports {
             name(&mut s, "env");
             name(&mut s, n);

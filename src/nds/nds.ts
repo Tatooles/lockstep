@@ -58,6 +58,8 @@ interface Exports {
   poke16(a: number, v: number): void;
   poke32(a: number, v: number): void;
   set_jit(on: number): void;
+  /** Absent from builds before tail-call chaining (`?wasm=` runs of older cores). */
+  jit_tail_calls?(on: number): void;
   jit_stat(cpu: number, i: number): number;
   jit_debug(cpu: number, op: number, v: number): number;
 }
@@ -126,6 +128,7 @@ export class Nds {
   private attach(inst: WebAssembly.Instance): void {
     (this as { x: Exports }).x = inst.exports as unknown as Exports;
     this.jit.attach(inst.exports);
+    this.x.jit_tail_calls?.(this.jit.tailCalls ? 1 : 0);
     this.x.init(0, this.romLength);
     this.setTime(new Date());
   }

@@ -73,6 +73,14 @@ pub extern "C" fn set_jit(on: u32) {
     nds().set_jit(on != 0);
 }
 
+/// The host supports Wasm tail calls and passes the function table to
+/// compiled code as "env"."table" (1), or not (0, the default). Takes effect
+/// at the next set_jit.
+#[no_mangle]
+pub extern "C" fn jit_tail_calls(on: u32) {
+    jit::set_tail_calls(on != 0);
+}
+
 /// JIT counters for CPU `cpu` (0 ARM9, 1 ARM7), numbered as in the GBA
 /// core's jit_stat: 0 compiled regions, 1 failed, 2 invalidated, 3 module
 /// bytes, 4 translated instructions, 5 calls into compiled code, 6
@@ -112,7 +120,8 @@ pub extern "C" fn jit_stat(cpu: u32, i: u32) -> f64 {
 /// Debugging and tests, for CPU `cpu`: op 0 stops compiling after `v`
 /// regions (bisecting), 1 returns the last compiled entry, 12 compiles a pc
 /// after `v` visits, 16 names generated functions (for profilers), 17 sets
-/// the module-byte cap.
+/// the module-byte cap, 18 turns chaining on or off (and drops the code; on
+/// only if the host enabled tail calls, and set_jit resets it).
 #[no_mangle]
 pub extern "C" fn jit_debug(cpu: u32, op: u32, v: u32) -> u32 {
     let j = jit::jit(cpu as usize & 1);
@@ -122,6 +131,10 @@ pub extern "C" fn jit_debug(cpu: u32, op: u32, v: u32) -> u32 {
         12 => j.hot_threshold = v as u16,
         16 => j.tr.names = v != 0,
         17 => j.max_live_bytes = v as u64,
+        18 => {
+            j.chain = v != 0 && jit::tail_calls();
+            j.flush();
+        }
         _ => {}
     }
     0
