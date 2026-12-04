@@ -194,7 +194,13 @@ pub(crate) const CACHE_WAYS: usize = 4;
 pub(crate) const SET_BITS: u32 = 14;
 pub(crate) const HASH_MUL: u32 = 0x9E37_79B1;
 const CACHE_SIZE: usize = CACHE_WAYS << SET_BITS;
-const HOT_SIZE: usize = 1 << 12;
+// Visit counters for pcs not compiled yet, set-associative for the same
+// reason: direct-mapped, two pcs sharing a slot reset each other's count, so
+// code reached about as often as a neighbour (the DS's ARM7 IRQ dispatcher)
+// never got compiled.
+const HOT_WAYS: usize = 4;
+const HOT_SET_BITS: u32 = 10;
+const HOT_SIZE: usize = HOT_WAYS << HOT_SET_BITS;
 /// Times a pc must be reached in the interpreter before it is compiled.
 pub const HOT_THRESHOLD: u16 = 24;
 
@@ -378,10 +384,18 @@ impl Jit {
         if key == u32::MAX {
             return false;
         }
-        let h = &mut self.hot[((key >> 1) ^ (key >> 13)) as usize & (HOT_SIZE - 1)];
-        if h.0 != key {
-            *h = (key, 0);
-        }
+        let base = (key.wrapping_mul(HASH_MUL) >> (32 - HOT_SET_BITS)) as usize * HOT_WAYS;
+        let set = &mut self.hot[base..base + HOT_WAYS];
+        // A new pc takes the way with the fewest visits.
+        let w = match set.iter().position(|h| h.0 == key) {
+            Some(w) => w,
+            None => {
+                let w = (0..HOT_WAYS).min_by_key(|&w| set[w].1).unwrap();
+                set[w] = (key, 0);
+                w
+            }
+        };
+        let h = &mut set[w];
         h.1 += 1;
         if h.1 >= self.hot_threshold {
             h.1 = 0;

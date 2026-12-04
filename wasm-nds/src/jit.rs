@@ -682,10 +682,16 @@ impl Nds {
                                 // The code wrote r15 (a computed branch).
                                 if unsafe { PIPE_LOADED[I] } {
                                     unsafe { PIPE_LOADED[I] = false };
+                                    // An exception return, usually into the
+                                    // middle of compiled code where an IRQ
+                                    // came in: interpret to the next entry
+                                    // rather than compile a region at every
+                                    // interrupted pc.
+                                    fallthrough = self.cpu::<I>().next_pc();
                                 } else {
                                     self.refill::<I>();
+                                    fallthrough = u32::MAX;
                                 }
-                                fallthrough = u32::MAX;
                             } else {
                                 let x = jit(I).exit(owner, id);
                                 let isz = if self.cpu::<I>().thumb() { 2 } else { 4 };
