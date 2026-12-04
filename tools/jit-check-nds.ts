@@ -3,13 +3,15 @@
 // CPUs), and compares both screens after every frame and the whole machine
 // (save state: both CPUs, RAM, I/O, timing) every few frames.
 //   node tools/jit-check-nds.ts <rom.nds> [--route NAME] [--frames N] [--keys]
-//     [--state-every N] [--hot N] [--max-bytes N] [--save PATH] [--load PATH]
+//     [--state-every N] [--hot N] [--max-bytes N] [--save PATH] [--load PATH] [--no-chain]
 // --route replays a scripted input sequence (see ROUTES) from power-on:
 // "platinum" reaches the player's room in Pokémon Platinum (about 21,400
 // frames), "heartgold" gets HeartGold through its intro. --frames N then
 // runs N more frames, with --keys pressing a fixed pseudo-random sequence.
 // --save writes the interpreter's state at the end (for tools/bench-nds.ts
 // --load); --load starts both cores from one instead of power-on.
+// Compiled regions chain to each other (as in the app) unless --no-chain.
+// NDS_WASM=<path> checks another build of the core.
 // Exits 1 at the first difference.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -67,7 +69,7 @@ const ROUTES: Record<string, Step[]> = {
 const KEY_NAMES = ['a', 'b', 'select', 'start', 'right', 'left', 'up', 'down', 'r', 'l', 'x', 'y'];
 
 const rom = new Uint8Array(readFileSync(romPath));
-const module = new WebAssembly.Module(readFileSync(join(import.meta.dirname, '..', 'src', 'nds', 'lockstep_nds.wasm')));
+const module = new WebAssembly.Module(readFileSync(process.env.NDS_WASM ?? join(import.meta.dirname, '..', 'src', 'nds', 'lockstep_nds.wasm')));
 const a = Nds.createSync(module, rom);
 const b = Nds.createSync(module, rom);
 for (const n of [a, b]) {
@@ -83,6 +85,7 @@ b.jitEnabled = true;
 for (const cpu of [0, 1]) {
   if (hot) b.x.jit_debug(cpu, 12, hot);
   if (maxBytes) b.x.jit_debug(cpu, 17, maxBytes);
+  if (args.includes('--no-chain')) b.x.jit_debug(cpu, 18, 0);
 }
 
 function same(x: Uint8Array | Uint8ClampedArray, y: Uint8Array | Uint8ClampedArray): number {

@@ -336,6 +336,26 @@ struct L {
     w: u32,
     w2: u32,
     lv: u32,
+    /// The next region's cache key (pc | thumb) when leaving may chain to
+    /// it, else -1.
+    ckey: u32,
+}
+
+/// Types of the imported helpers (HELPERS order).
+fn helper_types() -> [FuncType; 11] {
+    [
+        FuncType(vec![I32, I32], vec![I32]),
+        FuncType(vec![I32, I32], vec![I32]),
+        FuncType(vec![I32, I32], vec![I32]),
+        FuncType(vec![I32, I32, I32], vec![]),
+        FuncType(vec![I32, I32, I32], vec![]),
+        FuncType(vec![I32, I32, I32], vec![]),
+        FuncType(vec![I32, I32, I32], vec![I32]),
+        FuncType(vec![I32, I32, I32, I32], vec![I32]),
+        FuncType(vec![I32, I32], vec![]),
+        FuncType(vec![I32, I64], vec![]),
+        FuncType(vec![I32], vec![]),
+    ]
 }
 
 const MAX_INSNS: usize = 768;
@@ -346,6 +366,13 @@ const WINDOW: u32 = 0x1000;
 pub struct Translator {
     /// Debugging: report (pc, time) to H_TRACE before every instruction.
     pub trace: bool,
+    /// The function record this translation becomes (Jit::compile sets it):
+    /// static exits return it, since a chain may end in another region.
+    pub owner: u32,
+    /// Linear address of the Jit's entry cache when chaining is on, else 0.
+    pub chain_cache: u32,
+    /// Type index of the region function, (i32) -> i32.
+    self_ty: u32,
     /// Debugging: name each function after its entry (for profilers).
     pub names: bool,
     /// This function's exit table (index 0 unused).
@@ -406,6 +433,9 @@ impl Translator {
     pub fn new() -> Translator {
         Translator {
             trace: false,
+            owner: 0,
+            chain_cache: 0,
+            self_ty: 0,
             names: false,
             exits: Vec::new(),
             idle_pages: Vec::new(),
@@ -419,7 +449,7 @@ impl Translator {
             lay: Layout::default(),
             thumb: false,
             v5: false,
-            l: L { n: 0, z: 0, c: 0, v: 0, t: 0, limit: 0, x: 0, blk: 0, seqv: 0, cf: 0, ret: 0, a: 0, b: 0, res: 0, tmp: 0, tmp2: 0, addr: 0, val: 0, w: 0, w2: 0, lv: 0 },
+            l: L { n: 0, z: 0, c: 0, v: 0, t: 0, limit: 0, x: 0, blk: 0, seqv: 0, cf: 0, ret: 0, a: 0, b: 0, res: 0, tmp: 0, tmp2: 0, addr: 0, val: 0, w: 0, w2: 0, lv: 0, ckey: 0 },
             exit: None,
             disp: None,
             self_label: None,
@@ -1035,10 +1065,16 @@ impl Translator {
         self.flush();
         let id = self.exits.len() as u32;
         self.exits.push(Exit { pc, pipe, ret, mid });
+        if self.chain_cache != 0 {
+            // Not after RET_INTERP: the interpreter runs the next instruction.
+            self.f.u32_const(if ret == RET_OK { pc | self.thumb as u32 } else { u32::MAX });
+            self.f.set(self.l.ckey);
+        }
+        let tag = (self.owner << 17) | ((id & 0xFFFF) << 1);
         match seq {
-            Seq::Known(b) => self.f.u32_const((id << 1) | b as u32),
+            Seq::Known(b) => self.f.u32_const(tag | b as u32),
             Seq::Dyn => {
-                self.f.u32_const(id << 1);
+                self.f.u32_const(tag);
                 self.f.get(self.l.seqv);
                 self.f.i32_or();
             }
@@ -1086,6 +1122,7 @@ impl Translator {
                 if (mode == 1) != cur_thumb {
                     self.set_thumb_bit(mode == 1);
                 }
+                self.set_ckey_dyn(tl, mode == 1);
                 self.emit_reload(tl, mode == 1);
                 self.f.get(tl);
                 self.f.i32_const(if mode == 1 { 4 } else { 8 });
@@ -1105,6 +1142,7 @@ impl Translator {
                     self.f.i32_const(!1);
                     self.f.i32_and();
                     self.f.set(tl);
+                    self.set_ckey_dyn(tl, true);
                     self.emit_reload(tl, true);
                     self.f.get(tl);
                     self.f.i32_const(4);
@@ -1122,6 +1160,7 @@ impl Translator {
                         self.f.i32_and();
                         self.f.set(tl);
                     }
+                    self.set_ckey_dyn(tl, false);
                     self.emit_reload(tl, false);
                     self.f.get(tl);
                     self.f.i32_const(8);
@@ -1136,6 +1175,105 @@ impl Translator {
         self.f.get(tl);
         self.f.i32_store(0);
         self.leave_dynamic();
+    }
+
+    /// After a computed branch to the address in local `tl`: chain to it if
+    /// it's aligned for the instruction set (else the interpreter's next
+    /// step realigns it, as the dispatcher would).
+    fn set_ckey_dyn(&mut self, tl: u32, thumb: bool) {
+        if self.chain_cache == 0 {
+            return;
+        }
+        self.f.get(tl);
+        self.f.i32_const(thumb as i32);
+        self.f.i32_or();
+        self.f.i32_const(-1);
+        self.f.get(tl);
+        self.f.i32_const(if thumb { 1 } else { 3 });
+        self.f.i32_and();
+        self.f.i32_eqz();
+        self.f.select();
+        self.f.set(self.l.ckey);
+    }
+
+    /// Epilogue, with everything written back: if the exit allows it, go on
+    /// to the compiled region at the next pc with a tail call, doing what the
+    /// dispatcher would do before calling it (Nds::run_jit): nothing asked
+    /// it to take over (CTX.exit: interrupts, halts, code writes and flushes
+    /// all come from core calls, which set it), the budget isn't used up,
+    /// and the cache has a compiled entry for the pc. The dispatcher also
+    /// checks the prefetched opcodes against the entry's, but here they were
+    /// just fetched from RAM (entries only exist for RAM, and a write there
+    /// drops the entry), so they match.
+    fn emit_chain(&mut self) {
+        let lay = self.lay;
+        let (ck, addr, func) = (self.l.ckey, self.l.addr, self.l.tmp);
+        let done = self.f.block();
+        self.f.get(ck);
+        self.f.i32_const(-1);
+        self.f.i32_eq();
+        self.f.br_if(done);
+        self.f.u32_const(lay.ctx);
+        self.f.i32_load(core::mem::offset_of!(Ctx, exit) as u32);
+        self.f.br_if(done);
+        self.f.get(self.l.t);
+        self.f.get(self.l.limit);
+        self.f.i64_ge_u();
+        self.f.br_if(done);
+        let set_bytes = (CACHE_WAYS * core::mem::size_of::<Entry>()) as i32;
+        self.f.get(ck);
+        self.f.u32_const(HASH_MUL);
+        self.f.i32_mul();
+        self.f.i32_const(32 - SET_BITS as i32);
+        self.f.i32_shr_u();
+        self.f.i32_const(set_bytes);
+        self.f.i32_mul();
+        self.f.u32_const(self.chain_cache);
+        self.f.i32_add();
+        self.f.set(addr);
+        let esz = core::mem::size_of::<Entry>() as u32;
+        let (key_at, func_at, block_at) = (
+            core::mem::offset_of!(Entry, key) as u32,
+            core::mem::offset_of!(Entry, func) as u32,
+            core::mem::offset_of!(Entry, block) as u32,
+        );
+        for w in 0..CACHE_WAYS as u32 {
+            self.f.get(addr);
+            self.f.i32_load(w * esz + key_at);
+            self.f.get(ck);
+            self.f.i32_eq();
+            self.f.if_();
+            self.f.get(addr);
+            self.f.i32_load(w * esz + func_at);
+            self.f.tee(func);
+            self.f.i32_eqz();
+            self.f.br_if(done);
+            // What the dispatcher writes before a call: r15 (pc + 2
+            // instructions) and the sequential flag.
+            self.f.u32_const(lay.r + 60);
+            self.f.get(ck);
+            self.f.i32_const(!1);
+            self.f.i32_and();
+            self.f.i32_const(4);
+            self.f.i32_const(8);
+            self.f.get(ck);
+            self.f.i32_const(1);
+            self.f.i32_and();
+            self.f.select();
+            self.f.i32_add();
+            self.f.i32_store(0);
+            self.f.u32_const(lay.seq);
+            self.f.get(self.l.ret);
+            self.f.i32_const(1);
+            self.f.i32_and();
+            self.f.i32_store8(0);
+            self.f.get(addr);
+            self.f.i32_load(w * esz + block_at);
+            self.f.get(func);
+            self.f.return_call_indirect(self.self_ty, 0);
+            self.f.end();
+        }
+        self.f.end();
     }
 
     /// t += reload cost at the address in local `tl`: a nonsequential fetch
@@ -1898,6 +2036,12 @@ impl Translator {
         self.idle = t.idle_cost();
         self.max_access = t.max_access();
         self.reload_table = t.reload_table();
+        let mut m = Module::new();
+        for (name, ty) in HELPERS.iter().zip(helper_types()) {
+            m.import(name, ty);
+        }
+        self.self_ty = m.ty(FuncType(vec![I32], vec![I32]));
+        m.table = self.chain_cache != 0;
 
         self.f.clear(1);
         // Locals: params = [entry]; r0..r14 are locals 1..15? Keep register k
@@ -1931,6 +2075,7 @@ impl Translator {
             w: self.f.local(I64),
             w2: self.f.local(I64),
             lv: self.f.local(I32),
+            ckey: self.f.local(I32),
         };
         self.wregs = 0;
         self.rregs = 0;
@@ -1987,7 +2132,14 @@ impl Translator {
             }
         }
         self.spill_time();
+        if self.chain_cache != 0 {
+            self.emit_chain();
+        }
         self.f.get(self.l.ret);
+        if self.exits.len() >= 1 << 16 {
+            // Exit ids don't fit the return value (see exit_at).
+            self.f.bad = true;
+        }
         if self.all_regs {
             self.rregs |= 0x7FFF;
         }
@@ -2023,25 +2175,12 @@ impl Translator {
         self.f.u32_const(lay.seq);
         self.f.i32_load8_u(0);
         self.f.set(self.l.seqv);
+        if self.chain_cache != 0 {
+            self.f.i32_const(-1);
+            self.f.set(self.l.ckey);
+        }
         self.f.code.extend_from_slice(&body);
 
-        let mut m = Module::new();
-        let helper_types: [FuncType; 11] = [
-            FuncType(vec![I32, I32], vec![I32]),
-            FuncType(vec![I32, I32], vec![I32]),
-            FuncType(vec![I32, I32], vec![I32]),
-            FuncType(vec![I32, I32, I32], vec![]),
-            FuncType(vec![I32, I32, I32], vec![]),
-            FuncType(vec![I32, I32, I32], vec![]),
-            FuncType(vec![I32, I32, I32], vec![I32]),
-            FuncType(vec![I32, I32, I32, I32], vec![I32]),
-            FuncType(vec![I32, I32], vec![]),
-            FuncType(vec![I32, I64], vec![]),
-            FuncType(vec![I32], vec![]),
-        ];
-        for (name, ty) in HELPERS.iter().zip(helper_types) {
-            m.import(name, ty);
-        }
         m.add(FuncType(vec![I32], vec![I32]), &self.f);
         if self.names {
             m.name = Some(format!("r{entry:08x}{}", if thumb { 'T' } else { 'A' }));

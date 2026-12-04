@@ -8,6 +8,9 @@
 // to the core's dispatcher on calls, returns, indirect branches, instructions
 // it doesn't translate (they run in the interpreter), and whenever the
 // interpreter would stop: the time budget, a pending interrupt, a halt.
+// With `Jit::chain`, a function that leaves for a pc another compiled
+// function covers tail-calls it instead, when the dispatcher would have
+// called it next anyway.
 //
 // The contract is that the machine behaves exactly as the interpreter does:
 // the same registers, memory and cycle count at every instruction boundary
@@ -56,10 +59,12 @@ pub struct Ctx {
     pub exit: u32,
 }
 
-/// Where compiled code stopped. Generated code returns `(id << 1) | seq`:
-/// id 0 means the code wrote r15 (and the T bit) itself; otherwise the exit
-/// is `Jit::exit(owner, id)` and the dispatcher writes r15 and the pipeline.
-/// `seq` is the CPU's sequential flag either way.
+/// Where compiled code stopped. Generated code returns
+/// `(owner << 17) | (id << 1) | seq`: id 0 means the code wrote r15 (and the
+/// T bit) itself; otherwise the exit is `Jit::exit(owner, id)` (owner is the
+/// function record that left, which with chaining needn't be the one the
+/// dispatcher called) and the dispatcher writes r15 and the pipeline. `seq`
+/// is the CPU's sequential flag either way.
 #[derive(Clone, Copy, Debug)]
 pub struct Exit {
     /// The next instruction (same instruction set as the region).
@@ -176,13 +181,17 @@ pub const RET_INTERP: i32 = 1;
 // as a new region (adding more entries), so collisions snowball: a direct-
 // mapped cache of 32K entries kept the DS's ARM9 recompiling ~1 region a frame
 // in Platinum's overworld forever.
-const CACHE_WAYS: usize = 4;
-const SET_BITS: u32 = 14;
+pub(crate) const CACHE_WAYS: usize = 4;
+pub(crate) const SET_BITS: u32 = 14;
+pub(crate) const HASH_MUL: u32 = 0x9E37_79B1;
 const CACHE_SIZE: usize = CACHE_WAYS << SET_BITS;
 const HOT_SIZE: usize = 1 << 12;
 /// Times a pc must be reached in the interpreter before it is compiled.
 pub const HOT_THRESHOLD: u16 = 24;
 
+/// Generated code reads `key`, `func` and `block` when it chains (see
+/// Translator::emit_chain), so the layout is fixed.
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Entry {
     /// pc | thumb (bit 0); 0xFFFF_FFFF = empty.
@@ -256,6 +265,10 @@ pub struct Jit {
     pub tr: translate::Translator,
     pub stats: Stats,
     pub enabled: bool,
+    /// Compiled code goes straight on to the next compiled region (a Wasm
+    /// tail call) instead of returning to the dispatcher. The host must
+    /// support tail calls and pass the function table as "env"."table".
+    pub chain: bool,
     /// Debugging: stop compiling after this many regions (bisects a
     /// divergence down to the region that causes it).
     pub max_compiles: u32,
@@ -292,6 +305,8 @@ pub const MAX_LIVE_BYTES: u64 = 16 << 20;
 /// everything: code that keeps rewriting itself would otherwise pile up dead
 /// records and their exit tables.
 const MAX_RECORDS: usize = 16384;
+// Static exits return their record in 14 bits (Translator::exit_at).
+const _: () = assert!(MAX_RECORDS <= 1 << 14);
 
 /// Compiles module bytes and installs function `f0` at a table slot
 /// (`slot` to reuse one, or 0 to append). Returns the slot, or 0 on failure.
@@ -301,7 +316,7 @@ pub type CompileFn = fn(bytes: &[u8], slot: u32) -> u32;
 #[inline(always)]
 fn set_of(key: u32) -> usize {
     // Multiplicative: ARM pcs are 4-aligned, Thumb pcs 2-aligned.
-    (key.wrapping_mul(0x9E37_79B1) >> (32 - SET_BITS)) as usize * CACHE_WAYS
+    (key.wrapping_mul(HASH_MUL) >> (32 - SET_BITS)) as usize * CACHE_WAYS
 }
 
 impl Jit {
@@ -320,6 +335,7 @@ impl Jit {
             tr: translate::Translator::new(),
             stats: Stats::default(),
             enabled: false,
+            chain: false,
             max_compiles: u32::MAX,
             max_install_fails: 16,
             install_fails: 0,
@@ -380,6 +396,8 @@ impl Jit {
         }
         let res = if self.stats.compiled < self.max_compiles && self.install_fails < self.max_install_fails {
             self.last_pc = pc | thumb as u32;
+            self.tr.owner = self.fns.len() as u32;
+            self.tr.chain_cache = if self.chain { self.cache.as_ptr() as u32 } else { 0 };
             self.tr.translate(t, pc, thumb, &mut self.buf)
         } else {
             None

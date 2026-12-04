@@ -79,6 +79,10 @@ impl Translator {
         self.flush();
         self.set_thumb_bit(to_thumb);
         self.store_r15_const(target.wrapping_add(if to_thumb { 4 } else { 8 }));
+        if self.chain_cache != 0 && target & if to_thumb { 1 } else { 3 } == 0 {
+            self.f.u32_const(target | to_thumb as u32);
+            self.f.set(self.l.ckey);
+        }
         self.leave_dynamic();
     }
 
