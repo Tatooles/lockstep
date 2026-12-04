@@ -113,6 +113,7 @@ pub fn flush(cpu: usize) {
             CTX.exit = 1;
         } else {
             (*JIT[cpu]).flush();
+            PIPE_LOADED[cpu] = false;
             // A state load or power-on: the old pc means nothing now.
             FALLTHROUGH[cpu] = u32::MAX;
         }
@@ -276,9 +277,14 @@ impl<const I: usize> Target for DsTarget<'_, I> {
                 (&s.itcm, (addr & 0x7FFF) as usize)
             } else if addr >> 24 == 3 {
                 (&s.wram, s.shared9(addr)?)
+            } else if (0xFFFF_0000..0xFFFF_1000).contains(&addr) {
+                // The BIOS's IRQ dispatcher (never written: no code line).
+                (&s.bios9, (addr & 0xFFF) as usize)
             } else {
                 return None;
             }
+        } else if addr < 0x4000 {
+            (&s.bios7, addr as usize)
         } else if addr >> 24 == 3 {
             match s.shared7(addr) {
                 Some(i) if addr & 0x80_0000 == 0 => (&s.wram, i),
@@ -319,6 +325,10 @@ impl<const I: usize> Target for DsTarget<'_, I> {
         } else {
             2
         }
+    }
+
+    fn exec_helper(&self) -> bool {
+        true
     }
 
     fn fast_reads(&self, size: u32) -> &[Fast] {
@@ -481,16 +491,38 @@ pub extern "C" fn jit_mulch(lhs: u32, rhs: u32, acc_hi: u32, signed: u32) -> u32
 #[no_mangle]
 pub extern "C" fn jit_trace(_pc: u32, _t: u64) {}
 
+/// MRS/MSR for compiled code, or (condition field 0xF, see
+/// arm_jit::Target::exec_helper) any other ARM instruction, run by the
+/// interpreter.
 #[no_mangle]
 pub extern "C" fn jit_psr(op: u32) {
     let n = nds();
-    if cur() == ARM9 {
+    let i = cur();
+    if op >> 28 == 0xF {
+        // It passed its condition (compiled code checked it).
+        let op = (op & 0x0FFF_FFFF) | 0xE000_0000;
+        if i == ARM9 {
+            n.arm9.exec_one(&mut Bus9(&mut n.sys), op);
+        } else {
+            n.arm7.exec_one(&mut Bus7(&mut n.sys), op);
+        }
+        // Writing r15 (data processing to r15, LDM with r15: the exec
+        // instructions with Term::Indirect) refilled the pipeline; compiled
+        // code leaves next.
+        let block = op & 0x0E00_0000 == 0x0800_0000;
+        let pc_write = if block { op & (1 << 20) != 0 && op & 0x8000 != 0 } else { op & 0x0C00_0000 == 0 && (op >> 12) & 0xF == 15 };
+        unsafe { PIPE_LOADED[i] = pc_write };
+    } else if i == ARM9 {
         n.arm9.psr_op(op);
     } else {
         n.arm7.psr_op(op);
     }
     post(n);
 }
+
+/// The exec helper ran a branch, so the pipeline is already the
+/// interpreter's for the new pc (see jit_psr).
+static mut PIPE_LOADED: [bool; 2] = [false; 2];
 
 #[no_mangle]
 pub extern "C" fn jit_idle(branch: u32, target: u32) {
@@ -597,6 +629,7 @@ impl Nds {
         unsafe {
             if IN_CALL {
                 IN_CALL = false;
+                PIPE_LOADED = [false; 2];
                 for c in [ARM9, ARM7] {
                     if PENDING_FLUSH[c] {
                         PENDING_FLUSH[c] = false;
@@ -647,7 +680,11 @@ impl Nds {
                             let (owner, id) = (r >> 17, (r >> 1) & 0xFFFF);
                             if id == 0 {
                                 // The code wrote r15 (a computed branch).
-                                self.refill::<I>();
+                                if unsafe { PIPE_LOADED[I] } {
+                                    unsafe { PIPE_LOADED[I] = false };
+                                } else {
+                                    self.refill::<I>();
+                                }
                                 fallthrough = u32::MAX;
                             } else {
                                 let x = jit(I).exit(owner, id);

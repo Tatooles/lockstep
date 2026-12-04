@@ -23,8 +23,10 @@
 //   the remaining worst case no longer fits.
 // - MRS/MSR call the core's own helper (psr), so mode switches and banked
 //   registers are the interpreter's code. Instructions this file doesn't
-//   translate (SWI, coprocessor, SWP, user-bank transfers, MSR that flips T,
-//   odd PC writes...) end the block; the interpreter runs them.
+//   translate (SWI, SWP, MSR that flips T, odd PC writes...) end the block;
+//   the interpreter runs them. With Target::exec_helper, cp15 transfers,
+//   user-bank LDM/STM and exception returns run in the interpreter through
+//   a helper call instead (K::Exec), without leaving the region.
 
 use crate::wasm::{Func, FuncType, Label, Module, I32, I64, VOID};
 use crate::*;
@@ -51,6 +53,8 @@ enum K {
     Qarith,
     Smul,
     Cp,
+    /// Run by the core's interpreter through the psr helper (Target::exec_helper).
+    Exec,
     // Thumb
     TShift,
     TAddSub,
@@ -94,6 +98,7 @@ fn may_exit_after(k: K) -> bool {
             | K::TPushPop
             | K::TLdmStm
             | K::Psr
+            | K::Exec
     )
 }
 
@@ -167,6 +172,40 @@ fn arm_kind(op: u32, v5: bool) -> K {
                 K::Und
             }
         }
+    }
+}
+
+/// ARM instructions the core's interpreter runs for compiled code when the
+/// target has the exec helper, with the region's terminator and worst-case
+/// cycles (the interpreter's, without the fetch): cp15 transfers (MCR leaves
+/// after, since it may halt the CPU or move TCM), user-bank LDM/STM and
+/// exception returns (data processing to r15 with S).
+fn exec_kind(op: u32, k: K, acc: u32, idle: u32, reload: u32) -> Option<(Term, u32)> {
+    let rd = (op >> 12) & 0xF;
+    let rn = (op >> 16) & 0xF;
+    match k {
+        K::Cp if (op >> 8) & 0xF == 15 => Some((if op & (1 << 20) != 0 { Term::None } else { Term::Exit }, 0)),
+        K::Block => {
+            let list = op & 0xFFFF;
+            let user = op & (1 << 22) != 0;
+            let wb = op & (1 << 21) != 0;
+            let load = op & (1 << 20) != 0;
+            if !user || list == 0 || (wb && rn == 15) {
+                return None;
+            }
+            let c = list.count_ones() * acc + idle;
+            Some(if load && list & 0x8000 != 0 { (Term::Indirect, c + reload) } else { (Term::None, c) })
+        }
+        K::Dp => {
+            let opc = (op >> 21) & 0xF;
+            let s = op & (1 << 20) != 0;
+            let reg_shift = op & (1 << 25) == 0 && op & 0x10 != 0;
+            if rd != 15 || !s || (8..=11).contains(&opc) {
+                return None;
+            }
+            Some((Term::Indirect, reload + if reg_shift { idle } else { 0 }))
+        }
+        _ => None,
     }
 }
 
@@ -251,6 +290,9 @@ enum Term {
     JumpX { target: u32 },
     /// Computed target: leaves the region.
     Indirect,
+    /// Leaves the region after the instruction, at the next one (which is a
+    /// block start, so compiled code resumes there).
+    Exit,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -632,6 +674,18 @@ impl Translator {
         }
         i.cond = cond;
         i.k = arm_kind(op, v5);
+        if t.exec_helper() {
+            if let Some((term, maxc)) = exec_kind(op, i.k, acc, idle, reload) {
+                // Through the core: it may read and write any register, flag
+                // or mode.
+                i.k = K::Exec;
+                i.term = term;
+                i.rf = FALL;
+                i.wf = FALL;
+                i.maxc = maxc + fetch;
+                return Some(i);
+            }
+        }
         let rd = (op >> 12) & 0xF;
         let rn = (op >> 16) & 0xF;
         let ok = match i.k {
@@ -847,6 +901,12 @@ impl Translator {
                             work.push(nx);
                             break;
                         }
+                    }
+                    Term::Exit => {
+                        let nx = pc.wrapping_add(isz);
+                        starts.insert(nx);
+                        work.push(nx);
+                        break;
                     }
                     Term::JumpX { .. } | Term::Indirect => {
                         let call = matches!(ins.k, K::TBl2 | K::TBlx2 | K::Blx) || ins.term != Term::Indirect;
@@ -1203,8 +1263,8 @@ impl Translator {
     /// all come from core calls, which set it), the budget isn't used up,
     /// and the cache has a compiled entry for the pc. The dispatcher also
     /// checks the prefetched opcodes against the entry's, but here they were
-    /// just fetched from RAM (entries only exist for RAM, and a write there
-    /// drops the entry), so they match.
+    /// just fetched from RAM or the BIOS (entries only exist there; a write
+    /// to RAM drops the entry, and the BIOS is never written), so they match.
     fn emit_chain(&mut self) {
         let lay = self.lay;
         let (ck, addr, func) = (self.l.ckey, self.l.addr, self.l.tmp);
@@ -2339,7 +2399,7 @@ impl Translator {
         let last = self.insns[first + n - 1];
         let falls = match last.term {
             Term::None => true,
-            Term::Jump { .. } | Term::Indirect => (self.thumb && last.k == K::TBcc) || (!self.thumb && last.cond != 14),
+            Term::Jump { .. } | Term::Indirect | Term::Exit => (self.thumb && last.k == K::TBcc) || (!self.thumb && last.cond != 14),
             Term::JumpX { .. } => false,
         };
         if falls {
