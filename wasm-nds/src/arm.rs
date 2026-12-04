@@ -799,6 +799,12 @@ impl Cpu {
     // ---- ARM ----
 
     #[inline(always)]
+    /// One ARM instruction's execution, without its fetch or condition check
+    /// (the JIT's exec helper). r15 holds its address + 8.
+    pub fn exec_one<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.exec_arm(bus, op)
+    }
+
     fn exec_arm<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let idx = (((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize;
         let kind = if B::V5 { ARM9_TABLE[idx] } else { ARM_TABLE[idx] };

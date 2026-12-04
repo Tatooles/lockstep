@@ -145,6 +145,15 @@ pub trait Target {
     fn stop_before(&self, _addr: u32) -> bool {
         false
     }
+    /// The core's psr helper also runs other ARM instructions through its
+    /// interpreter: called with the opcode's condition field set to 0xF (never
+    /// a PSR transfer's), it executes that one instruction (no fetch) with
+    /// r15 = its address + 8, and when the instruction wrote r15 it leaves the
+    /// pipeline refilled for the dispatcher. Lets regions keep going through
+    /// rare system instructions (cp15, user-bank LDM/STM, exception returns).
+    fn exec_helper(&self) -> bool {
+        false
+    }
     /// The interpreter's idle-loop purity test for a short backward Thumb
     /// branch's body [start, end).
     fn loop_is_pure(&mut self, start: u32, end: u32) -> bool;

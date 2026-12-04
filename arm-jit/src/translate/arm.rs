@@ -62,6 +62,7 @@ impl Translator {
             }
             K::Qarith => self.arm_qarith(i),
             K::Smul => self.arm_smul(i),
+            K::Exec => self.arm_exec(t, i),
             K::Psr => {
                 self.spill_all();
                 self.f.u32_const(op);
@@ -72,6 +73,39 @@ impl Translator {
             }
             _ => unreachable!("untranslatable ARM instruction reached emission"),
         }
+    }
+
+    /// An instruction the core's interpreter runs (Target::exec_helper).
+    fn arm_exec<T: Target>(&mut self, t: &mut T, i: &Insn) -> Seq {
+        self.spill_all();
+        self.store_r15_const(i.pc.wrapping_add(8));
+        self.f.u32_const(i.op | 0xF000_0000);
+        self.f.call(H_PSR);
+        self.reload_all();
+        self.after_call();
+        if i.term == Term::Indirect {
+            // It wrote r15 (maybe the T bit too) and refilled the pipeline.
+            if self.chain_cache != 0 {
+                self.f.i32_const(-1);
+                self.f.set(self.l.ckey);
+            }
+            self.leave_dynamic();
+            return Seq::Known(true);
+        }
+        let sv = self.l.seqv;
+        self.f.u32_const(self.lay.seq);
+        self.f.i32_load8_u(0);
+        self.f.set(sv);
+        if i.term == Term::Exit {
+            let nx = i.pc.wrapping_add(4);
+            // The interpreter prefetched both before this instruction ran.
+            let pipe = match (t.code(nx, false), t.code(nx.wrapping_add(4), false)) {
+                (Some(a), Some(b)) => Some((a, b)),
+                _ => None,
+            };
+            self.exit_at(nx, Seq::Dyn, RET_OK, pipe, false);
+        }
+        Seq::Dyn
     }
 
     /// Leave for a static target in the other instruction set.
